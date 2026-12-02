@@ -123,7 +123,7 @@ try {
   );
   await waitForServer();
   const project = await retry(() => cli("project", "create", "--name", "Smoke", "--root", projectRoot));
-  const thread = cli("thread", "spawn", "--project", project.id, "--prompt", "smoke-thread-prompt", "--send-at", "2099-01-01T00:00:00Z");
+  const thread = cli("thread", "spawn", "--project", project.id, "--provider", "claude-code", "--model", "smoke-model", "--prompt", "smoke-thread-prompt", "--send-at", "2099-01-01T00:00:00Z");
   const config = await (await fetch(`${DIRECT}/api/v1/system/config`)).json();
   const settings = await fetch(`${DIRECT}/api/v1/settings/general`, {
     method: "PUT",
