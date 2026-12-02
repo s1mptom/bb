@@ -1,0 +1,50 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="icon" href="data:," />
+    <title>fake HA</title>
+    <style>
+      html, body { margin: 0; height: 100%; }
+      iframe { border: 0; width: 100%; height: 100%; }
+    </style>
+  </head>
+  <body>
+    <iframe id="panel" src="__INGRESS_PREFIX__/"></iframe>
+    <script>
+      const PANEL_PREFIX = "__PANEL_PREFIX__";
+      const frame = document.getElementById("panel");
+      window.__haNavigations = [];
+      let subscribed = false;
+      const route = () => ({
+        prefix: PANEL_PREFIX,
+        path: location.pathname.slice(PANEL_PREFIX.length),
+      });
+      const sendProperties = () => {
+        if (!subscribed) return;
+        frame.contentWindow.postMessage(
+          { type: "home-assistant/properties", route: route(), narrow: false },
+          "*",
+        );
+      };
+      window.addEventListener("message", (event) => {
+        if (event.source !== frame.contentWindow) return;
+        const data = event.data;
+        if (!data || typeof data !== "object") return;
+        if (data.type === "home-assistant/subscribe-properties") {
+          subscribed = true;
+          sendProperties();
+        } else if (data.type === "home-assistant/navigate") {
+          window.__haNavigations.push(data);
+          if (data.options && data.options.replace) {
+            history.replaceState(null, "", data.path);
+          } else {
+            history.pushState(null, "", data.path);
+          }
+          sendProperties();
+        }
+      });
+      window.addEventListener("popstate", sendProperties);
+    </script>
+  </body>
+</html>
