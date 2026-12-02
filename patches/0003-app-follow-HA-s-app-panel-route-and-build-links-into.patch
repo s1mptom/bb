@@ -1,4 +1,4 @@
-From 2b16c2328313d519552ae4d04751663f81448a7a Mon Sep 17 00:00:00 2001
+From 73dd9aaae85683fc48e5337bccb5f68596f43f1f Mon Sep 17 00:00:00 2001
 From: s1mptom <zikomar@gmail.com>
 Date: Wed, 2 Dec 2026 00:41:35 +0000
 Subject: [PATCH 3/4] app: follow HA's app-panel route and build links into the

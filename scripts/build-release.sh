@@ -8,7 +8,11 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 
 rm -rf "$work"
 mkdir -p "$work"
+base="$(cat "$root/patches/BASE")"
 git clone --quiet --depth 1 --branch "$tag" "$upstream" "$work/bb"
+if [ "$base" != "$tag" ]; then
+  git -C "$work/bb" fetch --quiet --depth 1 origin "refs/tags/$base:refs/tags/$base"
+fi
 git -C "$work/bb" -c user.name=bb-ha -c user.email=bb-ha@users.noreply.github.com \
   am --quiet -3 "$root"/patches/*.patch
 

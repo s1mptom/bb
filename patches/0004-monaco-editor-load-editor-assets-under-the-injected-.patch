@@ -1,4 +1,4 @@
-From af3fd8c4424cbdf64fbc336fb22d31f95816149b Mon Sep 17 00:00:00 2001
+From b538191f52d6b5f01dfed144f69bb607d261c777 Mon Sep 17 00:00:00 2001
 From: s1mptom <zikomar@gmail.com>
 Date: Wed, 2 Dec 2026 00:41:35 +0000
 Subject: [PATCH 4/4] monaco-editor: load editor assets under the injected base

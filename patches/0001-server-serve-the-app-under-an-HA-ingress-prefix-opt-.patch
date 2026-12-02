@@ -1,4 +1,4 @@
-From 4182f06dd76b98f2f87aed0e1e4af779a7ef01ee Mon Sep 17 00:00:00 2001
+From c7be620a37f012e27186d32f4abefb19aeb5588b Mon Sep 17 00:00:00 2001
 From: s1mptom <zikomar@gmail.com>
 Date: Wed, 2 Dec 2026 00:29:17 +0000
 Subject: [PATCH 1/4] server: serve the app under an HA ingress prefix (opt-in)
@@ -8,23 +8,23 @@ app shell carry window.__BB_BASE_PATH__ and prefixed root-absolute
 src/href URLs, and lets the Host/Origin guard trust the forwarded host.
 Without the flag or with an invalid header nothing changes.
 ---
- .../src/browser-request-guard.ingress.test.ts | 87 +++++++++++++++++++
- apps/server/src/browser-request-guard.ts      | 13 ++-
- apps/server/src/ingress-path.test.ts          | 69 +++++++++++++++
- apps/server/src/ingress-path.ts               | 35 ++++++++
+ .../src/browser-request-guard.ingress.test.ts | 99 +++++++++++++++++++
+ apps/server/src/browser-request-guard.ts      | 21 +++-
+ apps/server/src/ingress-path.test.ts          | 69 +++++++++++++
+ apps/server/src/ingress-path.ts               | 35 +++++++
  apps/server/src/server.ts                     | 18 +++-
- apps/server/src/static-shell.test.ts          | 65 +++++++++++++-
- 6 files changed, 281 insertions(+), 6 deletions(-)
+ apps/server/src/static-shell.test.ts          | 65 +++++++++++-
+ 6 files changed, 300 insertions(+), 7 deletions(-)
  create mode 100644 apps/server/src/browser-request-guard.ingress.test.ts
  create mode 100644 apps/server/src/ingress-path.test.ts
  create mode 100644 apps/server/src/ingress-path.ts
 
 diff --git a/apps/server/src/browser-request-guard.ingress.test.ts b/apps/server/src/browser-request-guard.ingress.test.ts
 new file mode 100644
-index 000000000..f1f3d7752
+index 000000000..af5030b57
 --- /dev/null
 +++ b/apps/server/src/browser-request-guard.ingress.test.ts
-@@ -0,0 +1,87 @@
+@@ -0,0 +1,99 @@
 +import { afterEach, describe, expect, it, vi } from "vitest";
 +import {
 +  browserRequestProblem,
@@ -86,6 +86,18 @@ index 000000000..f1f3d7752
 +    expect(requestHostProblem(context, deps)).toBeNull();
 +  });
 +
++  it("accepts an https origin when the proxy forwards http as the protocol", () => {
++    vi.stubEnv("BB_TRUST_INGRESS_PATH", "1");
++    const context = ingressRequest({ ...haHeaders, "x-forwarded-proto": "http" });
++    expect(browserRequestProblem(context, deps)).toBeNull();
++  });
++
++  it("accepts an https origin when no protocol is forwarded", () => {
++    vi.stubEnv("BB_TRUST_INGRESS_PATH", "1");
++    const { "x-forwarded-proto": _omitted, ...headers } = haHeaders;
++    expect(browserRequestProblem(ingressRequest(headers), deps)).toBeNull();
++  });
++
 +  it("rejects foreign origin even when ingress-trusted", () => {
 +    vi.stubEnv("BB_TRUST_INGRESS_PATH", "1");
 +    const context = ingressRequest({
@@ -113,7 +125,7 @@ index 000000000..f1f3d7752
 +  });
 +});
 diff --git a/apps/server/src/browser-request-guard.ts b/apps/server/src/browser-request-guard.ts
-index 801ba548a..fb107e910 100644
+index 801ba548a..37b3c1fca 100644
 --- a/apps/server/src/browser-request-guard.ts
 +++ b/apps/server/src/browser-request-guard.ts
 @@ -3,6 +3,7 @@ import {
@@ -142,7 +154,7 @@ index 801ba548a..fb107e910 100644
    const host = context.req.header("host") ?? new URL(context.req.url).host;
    const target = parseRequestHost(host, "http:");
    if (target !== null && isTrustedHostname(target.hostname, deps)) {
-@@ -158,8 +166,9 @@ function isTrustedOrigin(
+@@ -158,10 +166,17 @@ function isTrustedOrigin(
      return true;
    }
  
@@ -152,8 +164,17 @@ index 801ba548a..fb107e910 100644
 +  const targets = requestTargets(context).filter(
 +    (target) => ingressTrusted || isTrustedHostname(target.hostname, deps),
    );
-   if (targets.some((target) => target.origin === originUrl.origin)) {
+-  if (targets.some((target) => target.origin === originUrl.origin)) {
++  if (
++    targets.some(
++      (target) =>
++        target.origin === originUrl.origin ||
++        (ingressTrusted && target.host === originUrl.host),
++    )
++  ) {
      return true;
+   }
+ 
 diff --git a/apps/server/src/ingress-path.test.ts b/apps/server/src/ingress-path.test.ts
 new file mode 100644
 index 000000000..d948531f6

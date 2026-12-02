@@ -73,8 +73,12 @@ jobs:
       - name: Build, smoke and pack
         if: steps.resolve.outputs.exists == 'false'
         id: build
+        shell: bash
+        env:
+          TAG: ${{ steps.resolve.outputs.tag }}
         run: |
-          tgz="$(scripts/build-release.sh "${{ steps.resolve.outputs.tag }}" "$RUNNER_TEMP/bb-release" | tail -n 1)"
+          tgz="$(scripts/build-release.sh "$TAG" "$RUNNER_TEMP/bb-release" | tail -n 1)"
+          test -f "$tgz"
           echo "tgz=$tgz" >> "$GITHUB_OUTPUT"
 
       - name: Publish release
@@ -85,6 +89,7 @@ jobs:
           TAG: ${{ steps.resolve.outputs.tag }}
           TGZ: ${{ steps.build.outputs.tgz }}
         run: |
+          test -f "$TGZ"
           count="$(ls patches/*.patch | wc -l | tr -d ' ')"
           gh release create "$NAME" "$TGZ" --target "$GITHUB_SHA" --latest \
             --title "$NAME" --notes "$TAG + $count patches"
