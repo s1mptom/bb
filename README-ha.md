@@ -30,3 +30,5 @@ header HA's Supervisor sends, injects it as `window.__BB_BASE_PATH__` and prefix
 page's root-absolute URLs; the client derives every app URL from it and follows HA's
 app-panel route (`home-assistant/properties` / `home-assistant/navigate`). Without the
 flag or the header the build behaves exactly like upstream.
+
+Untouched upstream `desktop-v0.50.1` on a Mac (Node 26): `pnpm install --frozen-lockfile` ~1m47s, `pnpm build` ~45s.
