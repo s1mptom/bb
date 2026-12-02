@@ -1,0 +1,91 @@
+From af3fd8c4424cbdf64fbc336fb22d31f95816149b Mon Sep 17 00:00:00 2001
+From: s1mptom <zikomar@gmail.com>
+Date: Wed, 2 Dec 2026 00:41:35 +0000
+Subject: [PATCH 4/4] monaco-editor: load editor assets under the injected base
+ path
+
+---
+ .../monaco-editor/lib/asset-base-url.test.ts  | 32 +++++++++++++++++++
+ plugins/monaco-editor/lib/asset-base-url.ts   | 17 ++++++++++
+ plugins/monaco-editor/lib/monaco-loader.ts    |  3 +-
+ 3 files changed, 51 insertions(+), 1 deletion(-)
+ create mode 100644 plugins/monaco-editor/lib/asset-base-url.test.ts
+ create mode 100644 plugins/monaco-editor/lib/asset-base-url.ts
+
+diff --git a/plugins/monaco-editor/lib/asset-base-url.test.ts b/plugins/monaco-editor/lib/asset-base-url.test.ts
+new file mode 100644
+index 000000000..63af11236
+--- /dev/null
++++ b/plugins/monaco-editor/lib/asset-base-url.test.ts
+@@ -0,0 +1,32 @@
++import { afterEach, describe, expect, it, vi } from "vitest";
++import { resolveAssetBaseUrl } from "./asset-base-url";
++
++describe("resolveAssetBaseUrl", () => {
++  afterEach(() => {
++    vi.unstubAllGlobals();
++  });
++
++  it("keeps the server's path without an injected base path", () => {
++    vi.stubGlobal("window", {});
++    expect(resolveAssetBaseUrl("/api/v1/plugins/monaco/assets/l1")).toBe(
++      "/api/v1/plugins/monaco/assets/l1",
++    );
++  });
++
++  it("prefixes a root path with the injected base path once", () => {
++    vi.stubGlobal("window", { __BB_BASE_PATH__: "/api/hassio_ingress/T" });
++    expect(resolveAssetBaseUrl("/api/v1/plugins/monaco/assets/l1")).toBe(
++      "/api/hassio_ingress/T/api/v1/plugins/monaco/assets/l1",
++    );
++    expect(
++      resolveAssetBaseUrl("/api/hassio_ingress/T/api/v1/plugins/monaco/assets"),
++    ).toBe("/api/hassio_ingress/T/api/v1/plugins/monaco/assets");
++  });
++
++  it("leaves absolute URLs alone", () => {
++    vi.stubGlobal("window", { __BB_BASE_PATH__: "/p" });
++    expect(resolveAssetBaseUrl("https://cdn.example/monaco")).toBe(
++      "https://cdn.example/monaco",
++    );
++  });
++});
+diff --git a/plugins/monaco-editor/lib/asset-base-url.ts b/plugins/monaco-editor/lib/asset-base-url.ts
+new file mode 100644
+index 000000000..6e22ef190
+--- /dev/null
++++ b/plugins/monaco-editor/lib/asset-base-url.ts
+@@ -0,0 +1,17 @@
++export function resolveAssetBaseUrl(baseUrl: string): string {
++  const injected =
++    typeof window === "undefined"
++      ? undefined
++      : (window as { __BB_BASE_PATH__?: unknown }).__BB_BASE_PATH__;
++  const base = typeof injected === "string" ? injected : "";
++  if (
++    base === "" ||
++    !baseUrl.startsWith("/") ||
++    baseUrl.startsWith("//") ||
++    baseUrl === base ||
++    baseUrl.startsWith(`${base}/`)
++  ) {
++    return baseUrl;
++  }
++  return `${base}${baseUrl}`;
++}
+diff --git a/plugins/monaco-editor/lib/monaco-loader.ts b/plugins/monaco-editor/lib/monaco-loader.ts
+index 29f06e123..36d310cf4 100644
+--- a/plugins/monaco-editor/lib/monaco-loader.ts
++++ b/plugins/monaco-editor/lib/monaco-loader.ts
+@@ -1,9 +1,10 @@
+ import type * as MonacoNs from "monaco-editor";
++import { resolveAssetBaseUrl } from "./asset-base-url";
+ 
+ let bootPromise: Promise<typeof MonacoNs> | null = null;
+ 
+ export function loadMonaco(baseUrl: string): Promise<typeof MonacoNs> {
+-  bootPromise ??= boot(baseUrl);
++  bootPromise ??= boot(resolveAssetBaseUrl(baseUrl));
+   return bootPromise;
+ }
+ 

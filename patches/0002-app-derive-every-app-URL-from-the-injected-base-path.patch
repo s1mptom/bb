@@ -1,0 +1,686 @@
+From 90dba984aa134ebf8d2fb3fed826911978b13a4e Mon Sep 17 00:00:00 2001
+From: s1mptom <zikomar@gmail.com>
+Date: Wed, 2 Dec 2026 00:36:05 +0000
+Subject: [PATCH 2/4] app: derive every app URL from the injected base path
+
+basePath() reads window.__BB_BASE_PATH__ (empty unless the server
+injected an ingress prefix). The SDK and API base, WebSocket URLs, the
+router basename, plugin bundle and icon URLs, the inline favicon script
+and Vite's runtime chunk URLs use it; a fetch wrapper prefixes any
+remaining same-origin root fetch, including bundled plugin frontends.
+---
+ apps/app/index.html                           |  12 +-
+ .../src/components/plugin/ProviderIcon.tsx    |   3 +-
+ .../plugin/base-path-logos.test.tsx           |  44 ++++++++
+ .../plugin/management/plugin-ui.tsx           |   3 +-
+ apps/app/src/hooks/usePluginFrontendBoot.ts   |   6 +-
+ apps/app/src/lib/api-server.ts                |   4 +-
+ apps/app/src/lib/base-path.test.ts            | 103 ++++++++++++++++++
+ apps/app/src/lib/base-path.ts                 |  84 ++++++++++++++
+ apps/app/src/lib/dev-websocket-url.test.ts    |  14 ++-
+ apps/app/src/lib/dev-websocket-url.ts         |   4 +-
+ apps/app/src/lib/plugin-frontend.ts           |  23 +++-
+ apps/app/src/lib/sdk.ts                       |   4 +-
+ apps/app/src/main.tsx                         |   4 +-
+ apps/app/vite.config.ts                       |  13 +++
+ packages/shared-ui/package.json               |   5 +
+ .../ui/plugin-icon.base-path.test.tsx         |  38 +++++++
+ .../src/components/ui/plugin-icon.tsx         |   5 +-
+ packages/shared-ui/src/lib/base-path.ts       |  23 ++++
+ 18 files changed, 369 insertions(+), 23 deletions(-)
+ create mode 100644 apps/app/src/components/plugin/base-path-logos.test.tsx
+ create mode 100644 apps/app/src/lib/base-path.test.ts
+ create mode 100644 apps/app/src/lib/base-path.ts
+ create mode 100644 packages/shared-ui/src/components/ui/plugin-icon.base-path.test.tsx
+ create mode 100644 packages/shared-ui/src/lib/base-path.ts
+
+diff --git a/apps/app/index.html b/apps/app/index.html
+index bb37f894f..e07d132b9 100644
+--- a/apps/app/index.html
++++ b/apps/app/index.html
+@@ -48,12 +48,16 @@
+     <script>
+       (function () {
+         var dev = "%MODE%" === "development";
++        var base =
++          typeof window.__BB_BASE_PATH__ === "string"
++            ? window.__BB_BASE_PATH__
++            : "";
+         function setFavicon(dark) {
+           var s = dev ? "-dev" : dark ? "-dark" : "";
+           document.getElementById("favicon-32").href =
+-            "/favicon-32x32" + s + ".png";
++            base + "/favicon-32x32" + s + ".png";
+           document.getElementById("favicon-16").href =
+-            "/favicon-16x16" + s + ".png";
++            base + "/favicon-16x16" + s + ".png";
+         }
+         var mq = window.matchMedia("(prefers-color-scheme: dark)");
+         setFavicon(mq.matches);
+@@ -75,9 +79,9 @@
+         }
+         var faviconColorSuffix = getFaviconColorSuffix();
+         document.getElementById("app-manifest").href =
+-          "/manifest" + faviconColorSuffix + ".webmanifest";
++          base + "/manifest" + faviconColorSuffix + ".webmanifest";
+         document.getElementById("apple-touch-icon").href =
+-          "/apple-touch-icon" + faviconColorSuffix + ".png";
++          base + "/apple-touch-icon" + faviconColorSuffix + ".png";
+         // Pre-paint browser-chrome color so PWA/status-bar chrome doesn't
+         // flash the wrong shade before the app boots; useTheme.ts owns the
+         // meta tag afterwards. Mirrors the bb.theme preference resolution and
+diff --git a/apps/app/src/components/plugin/ProviderIcon.tsx b/apps/app/src/components/plugin/ProviderIcon.tsx
+index f5164523a..49ee0ae96 100644
+--- a/apps/app/src/components/plugin/ProviderIcon.tsx
++++ b/apps/app/src/components/plugin/ProviderIcon.tsx
+@@ -8,6 +8,7 @@ import {
+ import type { ExperimentalProviderIconProps } from "@get-bb/plugin-sdk/app";
+ import { isPresentationTintColor } from "@bb/domain";
+ import { Icon } from "@bb/shared-ui/icon";
++import { withBasePath } from "@bb/shared-ui/lib/base-path";
+ import { cn } from "@bb/shared-ui/lib/utils";
+ import {
+   getPluginSlotSnapshot,
+@@ -65,7 +66,7 @@ export function ProviderIcon({
+   const image =
+     logoUrl == null
+       ? undefined
+-      : `url("${logoUrl.replace(/["\\]/gu, "\\$&")}")`;
++      : `url("${withBasePath(logoUrl).replace(/["\\]/gu, "\\$&")}")`;
+   const declared =
+     image === undefined ? (
+       <Icon
+diff --git a/apps/app/src/components/plugin/base-path-logos.test.tsx b/apps/app/src/components/plugin/base-path-logos.test.tsx
+new file mode 100644
+index 000000000..4d798c739
+--- /dev/null
++++ b/apps/app/src/components/plugin/base-path-logos.test.tsx
+@@ -0,0 +1,44 @@
++import { renderToStaticMarkup } from "react-dom/server";
++import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
++import { PluginLogo } from "./management/plugin-ui";
++import { ProviderIcon } from "./ProviderIcon";
++import { makePluginListItem } from "@/test/fixtures/plugins";
++
++describe("logos under a base path", () => {
++  beforeEach(() => {
++    vi.stubGlobal("window", { __BB_BASE_PATH__: "/api/hassio_ingress/T" });
++  });
++
++  afterEach(() => {
++    vi.unstubAllGlobals();
++  });
++
++  it("prefixes provider logo masks", () => {
++    const html = renderToStaticMarkup(
++      <ProviderIcon
++        providerKind="machine"
++        provider={{
++          id: "codex",
++          logoUrl: "/api/v1/system/providers/codex/logo?h=1",
++        }}
++      />,
++    );
++    expect(html).toContain(
++      "/api/hassio_ingress/T/api/v1/system/providers/codex/logo?h=1",
++    );
++  });
++
++  it("prefixes plugin settings logos", () => {
++    const html = renderToStaticMarkup(
++      <PluginLogo
++        plugin={makePluginListItem({
++          logoUrl: "/api/v1/plugins/p/assets/logo?h=1",
++        })}
++        className=""
++      />,
++    );
++    expect(html).toContain(
++      'src="/api/hassio_ingress/T/api/v1/plugins/p/assets/logo?h=1"',
++    );
++  });
++});
+diff --git a/apps/app/src/components/plugin/management/plugin-ui.tsx b/apps/app/src/components/plugin/management/plugin-ui.tsx
+index cc4b7a1d5..5b4963147 100644
+--- a/apps/app/src/components/plugin/management/plugin-ui.tsx
++++ b/apps/app/src/components/plugin/management/plugin-ui.tsx
+@@ -2,6 +2,7 @@ import { pluginInstallBadge } from "@bb/domain/plugin-install-badge";
+ import { PluginBrandIcon } from "@bb/shared-ui/plugin-icon";
+ import { useState, type ReactNode } from "react";
+ import { Icon } from "@bb/shared-ui/icon";
++import { withBasePath } from "@bb/shared-ui/lib/base-path";
+ import { cn } from "@bb/shared-ui/lib/utils";
+ import { ResourceIconFrame } from "@bb/shared-ui/resource-list";
+ import { PluginIcon } from "@/components/plugin/PluginIcon";
+@@ -173,7 +174,7 @@ export function PluginLogo({
+   }
+   return (
+     <img
+-      src={logoUrl}
++      src={withBasePath(logoUrl)}
+       alt=""
+       aria-hidden="true"
+       data-testid={`plugin-settings-logo-${plugin.id}`}
+diff --git a/apps/app/src/hooks/usePluginFrontendBoot.ts b/apps/app/src/hooks/usePluginFrontendBoot.ts
+index 4f380713c..b4ff5d2a5 100644
+--- a/apps/app/src/hooks/usePluginFrontendBoot.ts
++++ b/apps/app/src/hooks/usePluginFrontendBoot.ts
+@@ -1,3 +1,4 @@
++import { withBasePath } from "../lib/base-path";
+ import { useEffect } from "react";
+ import {
+   PLUGIN_FRONTEND_BOOT_TIMEOUT_MS,
+@@ -47,8 +48,9 @@ export function usePluginFrontendBoot(): void {
+           const bundle = plugin.app.bundle;
+           if (bundle === null || !bundle.compatible) continue;
+           warmPluginRuntimeGroups(bundle.runtimeSlots);
+-          prefetchPluginModule(bundle.jsUrl);
+-          if (bundle.cssUrl !== null) prefetchPluginCss(bundle.cssUrl);
++          prefetchPluginModule(withBasePath(bundle.jsUrl));
++          if (bundle.cssUrl !== null)
++            prefetchPluginCss(withBasePath(bundle.cssUrl));
+         }
+       })
+       .catch(() => {});
+diff --git a/apps/app/src/lib/api-server.ts b/apps/app/src/lib/api-server.ts
+index 8440b7339..96ca2f9f0 100644
+--- a/apps/app/src/lib/api-server.ts
++++ b/apps/app/src/lib/api-server.ts
+@@ -1,8 +1,8 @@
+ import { createApiClient } from "@bb/server-contract";
+ import { fetchWithAppSurface } from "./app-surface";
++import { appOriginWithBase } from "./base-path";
+ 
+-const BASE_URL =
+-  typeof window === "undefined" ? "http://localhost" : window.location.origin;
++const BASE_URL = appOriginWithBase();
+ 
+ const client = createApiClient(BASE_URL, { fetch: fetchWithAppSurface });
+ 
+diff --git a/apps/app/src/lib/base-path.test.ts b/apps/app/src/lib/base-path.test.ts
+new file mode 100644
+index 000000000..bb017243d
+--- /dev/null
++++ b/apps/app/src/lib/base-path.test.ts
+@@ -0,0 +1,103 @@
++import { afterEach, describe, expect, it, vi } from "vitest";
++import {
++  appOriginWithBase,
++  basePath,
++  installBasePathFetch,
++  withBasePath,
++  withOptionalBasePath,
++} from "./base-path";
++
++function installWindow(basePathValue?: string): void {
++  vi.stubGlobal("window", {
++    location: { origin: "https://ha.example.org" },
++    ...(basePathValue === undefined ? {} : { __BB_BASE_PATH__: basePathValue }),
++  });
++}
++
++describe("base path", () => {
++  afterEach(() => {
++    vi.unstubAllGlobals();
++  });
++
++  it("basePath() is empty without injection", () => {
++    installWindow();
++    expect(basePath()).toBe("");
++    expect(withBasePath("/api/v1/x")).toBe("/api/v1/x");
++    expect(appOriginWithBase()).toBe("https://ha.example.org");
++  });
++
++  it("withBasePath prefixes root paths", () => {
++    installWindow("/p");
++    expect(withBasePath("/api/v1/x")).toBe("/p/api/v1/x");
++    expect(withBasePath("https://a/b")).toBe("https://a/b");
++    expect(withBasePath("//cdn/x")).toBe("//cdn/x");
++    expect(withBasePath("rel")).toBe("rel");
++  });
++
++  it("appOriginWithBase appends the base path to the origin", () => {
++    installWindow("/p");
++    expect(appOriginWithBase()).toBe("https://ha.example.org/p");
++  });
++
++  it("ignores a non-string injected value", () => {
++    vi.stubGlobal("window", {
++      location: { origin: "https://ha.example.org" },
++      __BB_BASE_PATH__: 42,
++    });
++    expect(basePath()).toBe("");
++  });
++
++  it("withOptionalBasePath keeps null and prefixes strings", () => {
++    installWindow("/p");
++    expect(withOptionalBasePath(null)).toBeNull();
++    expect(withOptionalBasePath("/icon.svg")).toBe("/p/icon.svg");
++  });
++
++  it("withBasePath does not prefix twice", () => {
++    installWindow("/p");
++    expect(withBasePath("/p/api/v1/x")).toBe("/p/api/v1/x");
++    expect(withBasePath("/p")).toBe("/p");
++  });
++
++  it("prefixes same-origin root fetches once installed", async () => {
++    const seen: string[] = [];
++    const target = {
++      location: { origin: "https://ha.example.org" },
++      __BB_BASE_PATH__: "/p",
++      fetch: async (input: RequestInfo | URL) => {
++        seen.push(input instanceof Request ? input.url : String(input));
++        return new Response("ok");
++      },
++    };
++    vi.stubGlobal("window", target);
++    installBasePathFetch();
++    installBasePathFetch();
++    await target.fetch("/api/v1/plugins/contributions");
++    await target.fetch(new URL("https://ha.example.org/api/v1/x?y=1"));
++    await target.fetch(new Request("https://ha.example.org/api/v1/r"));
++    await target.fetch("https://ha.example.org/p/api/v1/already");
++    await target.fetch("https://other.example/api");
++    await target.fetch("relative/path");
++    await target.fetch("https://ha.example.org/assets/chunk.js");
++    expect(seen).toEqual([
++      "/p/api/v1/plugins/contributions",
++      "https://ha.example.org/p/api/v1/x?y=1",
++      "https://ha.example.org/p/api/v1/r",
++      "https://ha.example.org/p/api/v1/already",
++      "https://other.example/api",
++      "relative/path",
++      "https://ha.example.org/p/assets/chunk.js",
++    ]);
++  });
++
++  it("leaves fetch untouched without a base path", () => {
++    const original = async () => new Response("ok");
++    const target = {
++      location: { origin: "https://ha.example.org" },
++      fetch: original,
++    };
++    vi.stubGlobal("window", target);
++    installBasePathFetch();
++    expect(target.fetch).toBe(original);
++  });
++});
+diff --git a/apps/app/src/lib/base-path.ts b/apps/app/src/lib/base-path.ts
+new file mode 100644
+index 000000000..6734c9e6e
+--- /dev/null
++++ b/apps/app/src/lib/base-path.ts
+@@ -0,0 +1,84 @@
++import {
++  basePath,
++  hasBasePath,
++  withBasePath,
++} from "@bb/shared-ui/lib/base-path";
++
++export { basePath, withBasePath };
++
++type FetchFunction = (
++  input: RequestInfo | URL,
++  init?: RequestInit,
++) => Promise<Response>;
++
++interface WindowWithBasePath {
++  __BB_BASE_PATH__?: unknown;
++  __BB_BASE_PATH_FETCH__?: boolean;
++  location: { origin: string };
++  fetch?: FetchFunction;
++}
++
++function injectedWindow(): WindowWithBasePath | undefined {
++  return typeof window === "undefined"
++    ? undefined
++    : (window as unknown as WindowWithBasePath);
++}
++
++export function appOriginWithBase(): string {
++  const target = injectedWindow();
++  return target === undefined
++    ? "http://localhost"
++    : `${target.location.origin}${basePath()}`;
++}
++
++function prefixedSameOriginUrl(url: URL, origin: string): URL | null {
++  const base = basePath();
++  if (url.origin !== origin || hasBasePath(url.pathname, base)) {
++    return null;
++  }
++  const prefixed = new URL(url.href);
++  prefixed.pathname = `${base}${url.pathname}`;
++  return prefixed;
++}
++
++export function installBasePathFetch(): void {
++  const target = injectedWindow();
++  const original = target?.fetch;
++  if (
++    target === undefined ||
++    original === undefined ||
++    basePath() === "" ||
++    target.__BB_BASE_PATH_FETCH__ === true
++  ) {
++    return;
++  }
++  const origin = target.location.origin;
++  const fetchFromWindow = original.bind(target);
++  target.__BB_BASE_PATH_FETCH__ = true;
++  target.fetch = (input, init) => {
++    if (typeof input === "string") {
++      if (input.startsWith("/") || !URL.canParse(input)) {
++        return fetchFromWindow(withBasePath(input), init);
++      }
++      return fetchFromWindow(
++        prefixedSameOriginUrl(new URL(input), origin)?.href ?? input,
++        init,
++      );
++    }
++    if (input instanceof URL) {
++      return fetchFromWindow(
++        prefixedSameOriginUrl(input, origin) ?? input,
++        init,
++      );
++    }
++    const prefixed = prefixedSameOriginUrl(new URL(input.url), origin);
++    return fetchFromWindow(
++      prefixed === null ? input : new Request(prefixed, input),
++      init,
++    );
++  };
++}
++
++export function withOptionalBasePath(path: string | null): string | null {
++  return path === null ? null : withBasePath(path);
++}
+diff --git a/apps/app/src/lib/dev-websocket-url.test.ts b/apps/app/src/lib/dev-websocket-url.test.ts
+index 1881324a0..65254089c 100644
+--- a/apps/app/src/lib/dev-websocket-url.test.ts
++++ b/apps/app/src/lib/dev-websocket-url.test.ts
+@@ -1,9 +1,10 @@
+ import { afterEach, describe, expect, it, vi } from "vitest";
+ import { buildBrowserWebSocketUrl } from "./dev-websocket-url";
+ 
+-function installWindowLocation(url: string): void {
++function installWindowLocation(url: string, basePath?: string): void {
+   const location = new URL(url);
+   vi.stubGlobal("window", {
++    ...(basePath === undefined ? {} : { __BB_BASE_PATH__: basePath }),
+     location: {
+       host: location.host,
+       hostname: location.hostname,
+@@ -18,6 +19,17 @@ describe("buildBrowserWebSocketUrl", () => {
+     vi.unstubAllGlobals();
+   });
+ 
++  it("builds ws url under base path", () => {
++    installWindowLocation(
++      "https://ha.example.org/api/hassio_ingress/T/threads/t",
++      "/api/hassio_ingress/T",
++    );
++
++    expect(buildBrowserWebSocketUrl("/ws")).toBe(
++      "wss://ha.example.org/api/hassio_ingress/T/ws",
++    );
++  });
++
+   it("connects directly to the backend for HTTP source dev", () => {
+     vi.stubGlobal("__BB_DEV_WS_BROWSER_HOST_PORT__", 23_802);
+     vi.stubGlobal("__BB_DEV_APP_BROWSER_HOST_PORT__", 15_802);
+diff --git a/apps/app/src/lib/dev-websocket-url.ts b/apps/app/src/lib/dev-websocket-url.ts
+index 7793c0d7d..5527e4fed 100644
+--- a/apps/app/src/lib/dev-websocket-url.ts
++++ b/apps/app/src/lib/dev-websocket-url.ts
+@@ -1,3 +1,5 @@
++import { withBasePath } from "./base-path";
++
+ interface BuildDevWebSocketUrlArgs {
+   path: string;
+ }
+@@ -50,6 +52,6 @@ function buildDevWebSocketUrl(
+ export function buildBrowserWebSocketUrl(path: string): string {
+   return (
+     buildDevWebSocketUrl({ path }) ??
+-    `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}${path}`
++    `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}${withBasePath(path)}`
+   );
+ }
+diff --git a/apps/app/src/lib/plugin-frontend.ts b/apps/app/src/lib/plugin-frontend.ts
+index 45c0b04ae..90d309d3c 100644
+--- a/apps/app/src/lib/plugin-frontend.ts
++++ b/apps/app/src/lib/plugin-frontend.ts
+@@ -1,3 +1,4 @@
++import { withBasePath, withOptionalBasePath } from "./base-path";
+ import * as questionFormHost from "@bb/shared-ui/question-form-host";
+ import * as voiceInputTextarea from "@bb/shared-ui/voice-input-textarea";
+ import * as react from "react";
+@@ -299,16 +300,19 @@ export async function fetchFrontendCandidates(
+   const logoUrls = new Map<string, PluginLogoUrls>();
+   const assetIcons = new Map<string, string>();
+   for (const plugin of plugins) {
+-    for (const [name, url] of Object.entries(plugin.icons)) {
++    const icons = Object.entries(plugin.icons).map(
++      ([name, url]) => [name, withBasePath(url)] as const,
++    );
++    for (const [name, url] of icons) {
+       assetIcons.set(`${plugin.id}/${name}`, url);
+     }
+     logoUrls.set(plugin.id, {
+       displayName: plugin.name,
+       icon: plugin.icon,
+-      compactIconUrl: plugin.iconUrl,
+-      logoUrl: plugin.logoUrl,
+-      logoDarkUrl: plugin.logoDarkUrl,
+-      icons: new Map(Object.entries(plugin.icons)),
++      compactIconUrl: withOptionalBasePath(plugin.iconUrl),
++      logoUrl: withOptionalBasePath(plugin.logoUrl),
++      logoDarkUrl: withOptionalBasePath(plugin.logoDarkUrl),
++      icons: new Map(icons),
+     });
+     if (
+       plugin.status !== "running" &&
+@@ -319,7 +323,14 @@ export async function fetchFrontendCandidates(
+     }
+     const bundle = plugin.app.bundle;
+     if (bundle === null) continue;
+-    candidates.push({ pluginId: plugin.id, bundle });
++    candidates.push({
++      pluginId: plugin.id,
++      bundle: {
++        ...bundle,
++        jsUrl: withBasePath(bundle.jsUrl),
++        cssUrl: withOptionalBasePath(bundle.cssUrl),
++      },
++    });
+   }
+   setPluginLogoUrls(logoUrls);
+   setPluginAssetIcons(assetIcons);
+diff --git a/apps/app/src/lib/sdk.ts b/apps/app/src/lib/sdk.ts
+index af12b3e87..4d34ddd70 100644
+--- a/apps/app/src/lib/sdk.ts
++++ b/apps/app/src/lib/sdk.ts
+@@ -1,8 +1,8 @@
+ import { createBrowserBbSdk } from "@bb/sdk/browser";
+ import { fetchWithAppSurface } from "./app-surface";
++import { appOriginWithBase } from "./base-path";
+ 
+-const BASE_URL =
+-  typeof window === "undefined" ? "http://localhost" : window.location.origin;
++const BASE_URL = appOriginWithBase();
+ 
+ export const sdk = createBrowserBbSdk({
+   baseUrl: BASE_URL,
+diff --git a/apps/app/src/main.tsx b/apps/app/src/main.tsx
+index 5b4668bce..c81d3b41e 100644
+--- a/apps/app/src/main.tsx
++++ b/apps/app/src/main.tsx
+@@ -2,6 +2,7 @@ import { StrictMode } from "react";
+ import { createRoot } from "react-dom/client";
+ import { QueryClientProvider } from "@tanstack/react-query";
+ import { BrowserRouter } from "react-router-dom";
++import { basePath, installBasePathFetch } from "./lib/base-path";
+ import { App } from "./App";
+ import { AppErrorBoundary } from "./components/AppErrorBoundary";
+ import { ApplicationUrlDialog } from "./components/ApplicationUrlDialog";
+@@ -19,6 +20,7 @@ import { installStaleChunkRecovery } from "./lib/stale-chunk-recovery";
+ import { moveStylesheetPropertiesToRegistry } from "./lib/stylesheet-property-registry";
+ import "./app.css";
+ 
++installBasePathFetch();
+ installStaleChunkRecovery();
+ installForeignDomMutationGuard();
+ 
+@@ -48,7 +50,7 @@ createRoot(document.getElementById("root")!, {
+   <StrictMode>
+     <AppErrorBoundary>
+       <QueryClientProvider client={appQueryClient}>
+-        <BrowserRouter>
++        <BrowserRouter basename={basePath() || undefined}>
+           <App />
+           <AppToaster />
+           <ApplicationUrlDialog />
+diff --git a/apps/app/vite.config.ts b/apps/app/vite.config.ts
+index 1adb58180..e20c6b3bf 100644
+--- a/apps/app/vite.config.ts
++++ b/apps/app/vite.config.ts
+@@ -31,6 +31,19 @@ export const sharedViteConfig = {
+     }),
+   ],
+   cacheDir: "node_modules/.vite/app",
++  experimental: {
++    renderBuiltUrl(filename, { hostType }) {
++      if (hostType === "js") {
++        return {
++          runtime: `(typeof window.__BB_BASE_PATH__==="string"?window.__BB_BASE_PATH__:"")+${JSON.stringify(`/${filename}`)}`,
++        };
++      }
++      if (hostType === "css") {
++        return { relative: true };
++      }
++      return undefined;
++    },
++  },
+   build: {
+     reportCompressedSize: false,
+     assetsInlineLimit: (filePath) =>
+diff --git a/packages/shared-ui/package.json b/packages/shared-ui/package.json
+index 99a648cad..aeda665c3 100644
+--- a/packages/shared-ui/package.json
++++ b/packages/shared-ui/package.json
+@@ -509,6 +509,11 @@
+       "types": "./src/lib/absolute-file-path.ts",
+       "default": "./src/lib/absolute-file-path.ts"
+     },
++    "./lib/base-path": {
++      "source": "./src/lib/base-path.ts",
++      "types": "./src/lib/base-path.ts",
++      "default": "./src/lib/base-path.ts"
++    },
+     "./lib/format-byte-size": {
+       "source": "./src/lib/format-byte-size.ts",
+       "types": "./src/lib/format-byte-size.ts",
+diff --git a/packages/shared-ui/src/components/ui/plugin-icon.base-path.test.tsx b/packages/shared-ui/src/components/ui/plugin-icon.base-path.test.tsx
+new file mode 100644
+index 000000000..374762833
+--- /dev/null
++++ b/packages/shared-ui/src/components/ui/plugin-icon.base-path.test.tsx
+@@ -0,0 +1,38 @@
++import { renderToStaticMarkup } from "react-dom/server";
++import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
++import { PluginBrandIcon, PluginCompactIconMask } from "./plugin-icon";
++
++describe("plugin icons under a base path", () => {
++  beforeEach(() => {
++    vi.stubGlobal("window", { __BB_BASE_PATH__: "/api/hassio_ingress/T" });
++  });
++
++  afterEach(() => {
++    vi.unstubAllGlobals();
++  });
++
++  it("prefixes root-absolute compact icon masks", () => {
++    const html = renderToStaticMarkup(
++      <PluginCompactIconMask url="/api/v1/plugins/p/assets/compact?h=1" />,
++    );
++    expect(html).toContain("/api/hassio_ingress/T/api/v1/plugins/p/assets/compact?h=1");
++  });
++
++  it("prefixes root-absolute brand icon images", () => {
++    const html = renderToStaticMarkup(
++      <PluginBrandIcon
++        icon={null}
++        iconUrl="/api/v1/plugins/p/assets/icon?h=1"
++        iconTinted={false}
++      />,
++    );
++    expect(html).toContain('src="/api/hassio_ingress/T/api/v1/plugins/p/assets/icon?h=1"');
++  });
++
++  it("leaves remote icons alone", () => {
++    const html = renderToStaticMarkup(
++      <PluginBrandIcon icon={null} iconUrl="https://x/y.png" iconTinted={false} />,
++    );
++    expect(html).toContain('src="https://x/y.png"');
++  });
++});
+diff --git a/packages/shared-ui/src/components/ui/plugin-icon.tsx b/packages/shared-ui/src/components/ui/plugin-icon.tsx
+index 3a06aee53..dfd1ff77e 100644
+--- a/packages/shared-ui/src/components/ui/plugin-icon.tsx
++++ b/packages/shared-ui/src/components/ui/plugin-icon.tsx
+@@ -1,5 +1,6 @@
+ import { useState, type CSSProperties } from "react";
+ import { Icon } from "./icon";
++import { withBasePath } from "../../lib/base-path";
+ import { cn } from "../../lib/utils";
+ 
+ export function PluginCompactIconMask({
+@@ -11,7 +12,7 @@ export function PluginCompactIconMask({
+   className?: string;
+   style?: CSSProperties;
+ }) {
+-  const maskImage = `url(${JSON.stringify(url)})`;
++  const maskImage = `url(${JSON.stringify(withBasePath(url))})`;
+   return (
+     <span
+       aria-hidden="true"
+@@ -54,7 +55,7 @@ export function PluginBrandIcon({
+   }
+   return (
+     <img
+-      src={iconUrl}
++      src={withBasePath(iconUrl)}
+       alt=""
+       className={cn("rounded-sm object-contain", className)}
+       onError={() => setFailedIconUrl(iconUrl)}
+diff --git a/packages/shared-ui/src/lib/base-path.ts b/packages/shared-ui/src/lib/base-path.ts
+new file mode 100644
+index 000000000..e9626c2bd
+--- /dev/null
++++ b/packages/shared-ui/src/lib/base-path.ts
+@@ -0,0 +1,23 @@
++export function basePath(): string {
++  if (typeof window === "undefined") return "";
++  const value = (window as unknown as { __BB_BASE_PATH__?: unknown })
++    .__BB_BASE_PATH__;
++  return typeof value === "string" ? value : "";
++}
++
++export function hasBasePath(pathname: string, base: string): boolean {
++  return pathname === base || pathname.startsWith(`${base}/`);
++}
++
++export function withBasePath(path: string): string {
++  const base = basePath();
++  if (
++    base === "" ||
++    !path.startsWith("/") ||
++    path.startsWith("//") ||
++    hasBasePath(path, base)
++  ) {
++    return path;
++  }
++  return `${base}${path}`;
++}

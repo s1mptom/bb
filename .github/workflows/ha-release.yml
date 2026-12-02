@@ -1,0 +1,90 @@
+name: HA release
+
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Upstream tag to build (default newest stable desktop-v* tag).
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ha-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Resolve upstream tag and release name
+        id: resolve
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$INPUT_TAG"
+          if [ -z "$tag" ]; then
+            tag="$(git ls-remote --tags --refs https://github.com/get-bb/bb.git 'desktop-v*' \
+              | sed 's|.*refs/tags/||' \
+              | grep -E '^desktop-v[0-9]+\.[0-9]+\.[0-9]+$' \
+              | sort -V | tail -n 1)"
+          fi
+          [ -n "$tag" ] || { echo "::error::no upstream tag"; exit 1; }
+          version="${tag#desktop-v}"
+          name="v${version}-ha.$(cat patches/PATCH_REVISION)"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          if gh release view "$name" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "$name already released"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up pnpm
+        if: steps.resolve.outputs.exists == 'false'
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.10
+        with:
+          version: 9.15.0
+          run_install: false
+
+      - name: Set up Node.js
+        if: steps.resolve.outputs.exists == 'false'
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+
+      - name: Install smoke browser
+        if: steps.resolve.outputs.exists == 'false'
+        working-directory: smoke
+        run: |
+          npm ci --no-fund --no-audit
+          npx playwright-core install --with-deps chromium-headless-shell
+
+      - name: Build, smoke and pack
+        if: steps.resolve.outputs.exists == 'false'
+        id: build
+        run: |
+          tgz="$(scripts/build-release.sh "${{ steps.resolve.outputs.tag }}" "$RUNNER_TEMP/bb-release" | tail -n 1)"
+          echo "tgz=$tgz" >> "$GITHUB_OUTPUT"
+
+      - name: Publish release
+        if: steps.resolve.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAME: ${{ steps.resolve.outputs.name }}
+          TAG: ${{ steps.resolve.outputs.tag }}
+          TGZ: ${{ steps.build.outputs.tgz }}
+        run: |
+          count="$(ls patches/*.patch | wc -l | tr -d ' ')"
+          gh release create "$NAME" "$TGZ" --target "$GITHUB_SHA" --latest \
+            --title "$NAME" --notes "$TAG + $count patches"

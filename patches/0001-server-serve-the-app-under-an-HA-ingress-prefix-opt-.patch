@@ -1,0 +1,416 @@
+From 4182f06dd76b98f2f87aed0e1e4af779a7ef01ee Mon Sep 17 00:00:00 2001
+From: s1mptom <zikomar@gmail.com>
+Date: Wed, 2 Dec 2026 00:29:17 +0000
+Subject: [PATCH 1/4] server: serve the app under an HA ingress prefix (opt-in)
+
+With BB_TRUST_INGRESS_PATH=1, a valid X-Ingress-Path header makes the
+app shell carry window.__BB_BASE_PATH__ and prefixed root-absolute
+src/href URLs, and lets the Host/Origin guard trust the forwarded host.
+Without the flag or with an invalid header nothing changes.
+---
+ .../src/browser-request-guard.ingress.test.ts | 87 +++++++++++++++++++
+ apps/server/src/browser-request-guard.ts      | 13 ++-
+ apps/server/src/ingress-path.test.ts          | 69 +++++++++++++++
+ apps/server/src/ingress-path.ts               | 35 ++++++++
+ apps/server/src/server.ts                     | 18 +++-
+ apps/server/src/static-shell.test.ts          | 65 +++++++++++++-
+ 6 files changed, 281 insertions(+), 6 deletions(-)
+ create mode 100644 apps/server/src/browser-request-guard.ingress.test.ts
+ create mode 100644 apps/server/src/ingress-path.test.ts
+ create mode 100644 apps/server/src/ingress-path.ts
+
+diff --git a/apps/server/src/browser-request-guard.ingress.test.ts b/apps/server/src/browser-request-guard.ingress.test.ts
+new file mode 100644
+index 000000000..f1f3d7752
+--- /dev/null
++++ b/apps/server/src/browser-request-guard.ingress.test.ts
+@@ -0,0 +1,87 @@
++import { afterEach, describe, expect, it, vi } from "vitest";
++import {
++  browserRequestProblem,
++  requestHostProblem,
++} from "./browser-request-guard.js";
++
++const deps = { config: { serverPort: 7681 } };
++
++function ingressRequest(headers: Record<string, string>) {
++  const lower = new Map(
++    Object.entries(headers).map(([key, value]) => [key.toLowerCase(), value]),
++  );
++  return {
++    req: {
++      url: "http://172.30.33.5:7681/api/v1/threads",
++      method: "POST",
++      header: (name: string) => lower.get(name.toLowerCase()),
++    },
++  };
++}
++
++const haHeaders = {
++  "x-ingress-path": "/api/hassio_ingress/TOKEN",
++  host: "172.30.33.5:7681",
++  "x-forwarded-host": "ha.example.org",
++  "x-forwarded-proto": "https",
++  origin: "https://ha.example.org",
++};
++
++describe("browser request guard behind HA ingress", () => {
++  afterEach(() => {
++    vi.unstubAllEnvs();
++  });
++
++  it("accepts forwarded host origin when ingress-trusted", () => {
++    vi.stubEnv("BB_TRUST_INGRESS_PATH", "1");
++    const context = ingressRequest(haHeaders);
++    expect(browserRequestProblem(context, deps)).toBeNull();
++    expect(requestHostProblem(context, deps)).toBeNull();
++  });
++
++  it("accepts the original host forwarded as Host when ingress-trusted", () => {
++    vi.stubEnv("BB_TRUST_INGRESS_PATH", "1");
++    const context = ingressRequest({ ...haHeaders, host: "ha.example.org" });
++    expect(browserRequestProblem(context, deps)).toBeNull();
++    expect(requestHostProblem(context, deps)).toBeNull();
++  });
++
++  it("accepts a LAN origin with a port when ingress-trusted", () => {
++    vi.stubEnv("BB_TRUST_INGRESS_PATH", "1");
++    const context = ingressRequest({
++      ...haHeaders,
++      host: "homeassistant.local:8123",
++      "x-forwarded-host": "homeassistant.local:8123",
++      "x-forwarded-proto": "http",
++      origin: "http://homeassistant.local:8123",
++    });
++    expect(browserRequestProblem(context, deps)).toBeNull();
++    expect(requestHostProblem(context, deps)).toBeNull();
++  });
++
++  it("rejects foreign origin even when ingress-trusted", () => {
++    vi.stubEnv("BB_TRUST_INGRESS_PATH", "1");
++    const context = ingressRequest({
++      ...haHeaders,
++      origin: "https://evil.example",
++    });
++    expect(browserRequestProblem(context, deps)?.status).toBe(403);
++  });
++
++  it("keeps upstream behaviour without the flag", () => {
++    const context = ingressRequest({ ...haHeaders, host: "ha.example.org" });
++    expect(browserRequestProblem(context, deps)?.status).toBe(403);
++    expect(requestHostProblem(context, deps)?.status).toBe(403);
++  });
++
++  it("keeps upstream behaviour when the ingress header is invalid", () => {
++    vi.stubEnv("BB_TRUST_INGRESS_PATH", "1");
++    const context = ingressRequest({
++      ...haHeaders,
++      host: "ha.example.org",
++      "x-ingress-path": "/a/../b",
++    });
++    expect(browserRequestProblem(context, deps)?.status).toBe(403);
++    expect(requestHostProblem(context, deps)?.status).toBe(403);
++  });
++});
+diff --git a/apps/server/src/browser-request-guard.ts b/apps/server/src/browser-request-guard.ts
+index 801ba548a..fb107e910 100644
+--- a/apps/server/src/browser-request-guard.ts
++++ b/apps/server/src/browser-request-guard.ts
+@@ -3,6 +3,7 @@ import {
+   buildLocalAppOrigins,
+   type BuildLocalAppOriginsArgs,
+ } from "@bb/config/local-app-origins";
++import { resolveIngressPrefix } from "./ingress-path.js";
+ import type { ServerRuntimeConfig } from "./types.js";
+ 
+ interface BrowserRequestGuardDeps {
+@@ -98,10 +99,17 @@ function isTrustedHostname(
+   );
+ }
+ 
++function isIngressTrusted(context: BrowserRequestContext): boolean {
++  return resolveIngressPrefix(context.req.header("x-ingress-path")) !== null;
++}
++
+ export function requestHostProblem(
+   context: BrowserRequestContext,
+   deps: BrowserRequestGuardDeps,
+ ): BrowserRequestProblem | null {
++  if (isIngressTrusted(context)) {
++    return null;
++  }
+   const host = context.req.header("host") ?? new URL(context.req.url).host;
+   const target = parseRequestHost(host, "http:");
+   if (target !== null && isTrustedHostname(target.hostname, deps)) {
+@@ -158,8 +166,9 @@ function isTrustedOrigin(
+     return true;
+   }
+ 
+-  const targets = requestTargets(context).filter((target) =>
+-    isTrustedHostname(target.hostname, deps),
++  const ingressTrusted = isIngressTrusted(context);
++  const targets = requestTargets(context).filter(
++    (target) => ingressTrusted || isTrustedHostname(target.hostname, deps),
+   );
+   if (targets.some((target) => target.origin === originUrl.origin)) {
+     return true;
+diff --git a/apps/server/src/ingress-path.test.ts b/apps/server/src/ingress-path.test.ts
+new file mode 100644
+index 000000000..d948531f6
+--- /dev/null
++++ b/apps/server/src/ingress-path.test.ts
+@@ -0,0 +1,69 @@
++import { describe, expect, it } from "vitest";
++import {
++  applyIngressPrefixToShell,
++  resolveIngressPrefix,
++} from "./ingress-path.js";
++
++const trusted = { BB_TRUST_INGRESS_PATH: "1" };
++
++describe("resolveIngressPrefix", () => {
++  it("resolves a valid prefix when trusted", () => {
++    expect(resolveIngressPrefix("/api/hassio_ingress/AbC-12_x", trusted)).toBe(
++      "/api/hassio_ingress/AbC-12_x",
++    );
++  });
++
++  it("ignores the header when not trusted", () => {
++    expect(resolveIngressPrefix("/api/hassio_ingress/AbC-12_x", {})).toBe(null);
++    expect(
++      resolveIngressPrefix("/api/hassio_ingress/AbC-12_x", {
++        BB_TRUST_INGRESS_PATH: "true",
++      }),
++    ).toBe(null);
++  });
++
++  it("ignores invalid ingress paths", () => {
++    for (const value of [
++      "/a/../b",
++      "/a/..",
++      "/a/.",
++      "/a/",
++      "/",
++      '/"><script>',
++      "",
++      `/${"a".repeat(4096)}/x/..`,
++      `/${"a".repeat(2048)}`,
++      "relative",
++      "/a b",
++      undefined,
++    ]) {
++      expect(resolveIngressPrefix(value, trusted)).toBe(null);
++    }
++  });
++});
++
++describe("applyIngressPrefixToShell", () => {
++  it("prefixes root-absolute src and href only", () => {
++    const html = applyIngressPrefixToShell(
++      '<!doctype html><html><head><link href="/a.css"><script src="/b.js"></script><a href="//cdn/x"></a><img src="https://x/y.png"></head></html>',
++      "/p",
++    );
++    expect(html).toContain('href="/p/a.css"');
++    expect(html).toContain('src="/p/b.js"');
++    expect(html).toContain('href="//cdn/x"');
++    expect(html).toContain('src="https://x/y.png"');
++    const injected = html.indexOf('window.__BB_BASE_PATH__="/p"');
++    expect(injected).toBeGreaterThan(-1);
++    expect(injected).toBeLessThan(html.indexOf("<link"));
++  });
++
++  it("prefixes root-absolute URLs inside rendered head JSON strings too", () => {
++    const html = applyIngressPrefixToShell(
++      '<html><head><link rel="modulepreload" href="/api/v1/plugin-app-assets/0123456789abcdef/app.js"></head></html>',
++      "/p",
++    );
++    expect(html).toContain(
++      'href="/p/api/v1/plugin-app-assets/0123456789abcdef/app.js"',
++    );
++  });
++});
+diff --git a/apps/server/src/ingress-path.ts b/apps/server/src/ingress-path.ts
+new file mode 100644
+index 000000000..31f0379bd
+--- /dev/null
++++ b/apps/server/src/ingress-path.ts
+@@ -0,0 +1,35 @@
++const INGRESS_PATH_PATTERN = /^(?:\/[A-Za-z0-9._~-]+)+$/u;
++const MAX_INGRESS_PATH_LENGTH = 1024;
++const ROOT_ABSOLUTE_ATTRIBUTE_PATTERN = /\b(src|href)="\/(?!\/)/gu;
++
++export function resolveIngressPrefix(
++  headerValue: string | undefined,
++  env: NodeJS.ProcessEnv = process.env,
++): string | null {
++  if (env.BB_TRUST_INGRESS_PATH !== "1" || headerValue === undefined) {
++    return null;
++  }
++  if (
++    headerValue.length > MAX_INGRESS_PATH_LENGTH ||
++    !INGRESS_PATH_PATTERN.test(headerValue)
++  ) {
++    return null;
++  }
++  const segments = headerValue.split("/").slice(1);
++  if (segments.some((segment) => segment === "." || segment === "..")) {
++    return null;
++  }
++  return headerValue;
++}
++
++export function applyIngressPrefixToShell(
++  html: string,
++  prefix: string,
++): string {
++  const prefixed = html.replace(
++    ROOT_ABSOLUTE_ATTRIBUTE_PATTERN,
++    (_match, attribute: string) => `${attribute}="${prefix}/`,
++  );
++  const script = `<script>window.__BB_BASE_PATH__=${JSON.stringify(prefix)}</script>`;
++  return prefixed.replace(/<head(\s[^>]*)?>/iu, (head) => `${head}${script}`);
++}
+diff --git a/apps/server/src/server.ts b/apps/server/src/server.ts
+index 493d251ae..f7569bb7f 100644
+--- a/apps/server/src/server.ts
++++ b/apps/server/src/server.ts
+@@ -131,6 +131,10 @@ import {
+   browserRequestProblem,
+   requestHostProblem,
+ } from "./browser-request-guard.js";
++import {
++  applyIngressPrefixToShell,
++  resolveIngressPrefix,
++} from "./ingress-path.js";
+ import {
+   callPluginHostRpc,
+   disposePluginHostWorkers,
+@@ -308,12 +312,17 @@ export function registerStaticAppRoutes(
+ 
+   const serveAppShell = async (
+     ifNoneMatchHeader: string | undefined,
++    ingressPrefix: string | null,
+   ): Promise<Response> => {
+     const template = await readFile(shellPath, "utf8");
+-    const html = template.replace(
++    const rendered = template.replace(
+       "</head>",
+       () => `${renderShellHead()}</head>`,
+     );
++    const html =
++      ingressPrefix === null
++        ? rendered
++        : applyIngressPrefixToShell(rendered, ingressPrefix);
+     const etag = `W/"${createHash("sha256").update(html).digest("hex").slice(0, 32)}"`;
+     const headers = new Headers();
+     headers.set("cache-control", STATIC_INDEX_CACHE_CONTROL);
+@@ -358,13 +367,16 @@ export function registerStaticAppRoutes(
+ 
+   app.get("*", async (context) => {
+     const ifNoneMatchHeader = context.req.header("if-none-match");
++    const ingressPrefix = resolveIngressPrefix(
++      context.req.header("x-ingress-path"),
++    );
+     const urlPath = context.req.path === "/" ? "/index.html" : context.req.path;
+     const filePath = join(root, urlPath);
+     if (!filePath.startsWith(root)) {
+       return context.notFound();
+     }
+     if (filePath === shellPath) {
+-      return serveAppShell(ifNoneMatchHeader);
++      return serveAppShell(ifNoneMatchHeader, ingressPrefix);
+     }
+     try {
+       const fileStat = await stat(filePath);
+@@ -381,7 +393,7 @@ export function registerStaticAppRoutes(
+     if (urlPath.startsWith("/assets/")) {
+       return context.notFound();
+     }
+-    return serveAppShell(ifNoneMatchHeader);
++    return serveAppShell(ifNoneMatchHeader, ingressPrefix);
+   });
+ }
+ 
+diff --git a/apps/server/src/static-shell.test.ts b/apps/server/src/static-shell.test.ts
+index fbf6ddfcd..9d0e67937 100644
+--- a/apps/server/src/static-shell.test.ts
++++ b/apps/server/src/static-shell.test.ts
+@@ -2,7 +2,7 @@ import { mkdtemp, writeFile } from "node:fs/promises";
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+ import { Hono } from "hono";
+-import { beforeEach, describe, expect, it } from "vitest";
++import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+ import { registerStaticAppRoutes, renderJsonScriptElement } from "./server.js";
+ 
+ function scriptJson(html: string): unknown {
+@@ -105,6 +105,69 @@ describe("app shell serving", () => {
+   });
+ });
+ 
++describe("app shell serving under an HA ingress prefix", () => {
++  const shellHtml =
++    '<!doctype html><html><head><script type="module" src="/assets/index-abc.js"></script></head><body></body></html>';
++  let app: Hono;
++
++  beforeEach(async () => {
++    const dir = await mkdtemp(join(tmpdir(), "bb-static-shell-ingress-"));
++    await writeFile(join(dir, "index.html"), shellHtml);
++    app = new Hono();
++    registerStaticAppRoutes(
++      app,
++      dir,
++      () =>
++        '<link rel="modulepreload" href="/api/v1/plugin-app-assets/0123456789abcdef/app.js">',
++    );
++  });
++
++  afterEach(() => {
++    vi.unstubAllEnvs();
++  });
++
++  it("serves upstream shell when header absent", async () => {
++    const flagOff = await (await app.request("/threads/t")).text();
++    vi.stubEnv("BB_TRUST_INGRESS_PATH", "1");
++    const flagOnNoHeader = await (await app.request("/threads/t")).text();
++    expect(flagOnNoHeader).toBe(flagOff);
++    expect(flagOnNoHeader).not.toContain("__BB_BASE_PATH__");
++  });
++
++  it("serves prefixed shell for ingress requests", async () => {
++    vi.stubEnv("BB_TRUST_INGRESS_PATH", "1");
++    const res = await app.request("/threads/t", {
++      headers: { "x-ingress-path": "/api/hassio_ingress/TOKEN" },
++    });
++    const html = await res.text();
++    expect(html).toContain(
++      'window.__BB_BASE_PATH__="/api/hassio_ingress/TOKEN"',
++    );
++    expect(html).toContain(
++      'src="/api/hassio_ingress/TOKEN/assets/index-abc.js"',
++    );
++    expect(html).toContain(
++      'href="/api/hassio_ingress/TOKEN/api/v1/plugin-app-assets/0123456789abcdef/app.js"',
++    );
++  });
++
++  it("gives each prefix its own ETag", async () => {
++    vi.stubEnv("BB_TRUST_INGRESS_PATH", "1");
++    const plain = await app.request("/");
++    const prefixed = await app.request("/", {
++      headers: { "x-ingress-path": "/api/hassio_ingress/TOKEN" },
++    });
++    expect(prefixed.headers.get("etag")).not.toBe(plain.headers.get("etag"));
++  });
++
++  it("ignores the ingress header without the flag", async () => {
++    const res = await app.request("/", {
++      headers: { "x-ingress-path": "/api/hassio_ingress/TOKEN" },
++    });
++    expect(await res.text()).not.toContain("hassio_ingress");
++  });
++});
++
+ describe("renderJsonScriptElement", () => {
+   it("embeds inert JSON that markup inside the value cannot escape", () => {
+     const value = {

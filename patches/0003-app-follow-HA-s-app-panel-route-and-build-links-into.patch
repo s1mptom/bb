@@ -1,0 +1,439 @@
+From 2b16c2328313d519552ae4d04751663f81448a7a Mon Sep 17 00:00:00 2001
+From: s1mptom <zikomar@gmail.com>
+Date: Wed, 2 Dec 2026 00:41:35 +0000
+Subject: [PATCH 3/4] app: follow HA's app-panel route and build links into the
+ HA panel
+
+Inside an HA ingress panel (base path injected, running in a parent
+frame) the app subscribes to home-assistant/properties, moves its router
+to HA's route tail (so a reload or a pasted link lands in the right
+thread) and reports its own route with home-assistant/navigate. Thread
+and message links use the HA panel prefix once it is known.
+---
+ apps/app/src/components/HaPanelBridge.tsx     |  48 +++++
+ .../thread/timeline/ThreadTimelineRows.tsx    |   6 +-
+ apps/app/src/lib/ha-panel-bridge.test.ts      | 186 ++++++++++++++++++
+ apps/app/src/lib/ha-panel-bridge.ts           |  99 ++++++++++
+ .../lib/thread-actions/core-thread-actions.ts |   6 +-
+ apps/app/src/main.tsx                         |   2 +
+ 6 files changed, 341 insertions(+), 6 deletions(-)
+ create mode 100644 apps/app/src/components/HaPanelBridge.tsx
+ create mode 100644 apps/app/src/lib/ha-panel-bridge.test.ts
+ create mode 100644 apps/app/src/lib/ha-panel-bridge.ts
+
+diff --git a/apps/app/src/components/HaPanelBridge.tsx b/apps/app/src/components/HaPanelBridge.tsx
+new file mode 100644
+index 000000000..351c558d4
+--- /dev/null
++++ b/apps/app/src/components/HaPanelBridge.tsx
+@@ -0,0 +1,48 @@
++import { useEffect } from "react";
++import { useLocation, useNavigate } from "react-router-dom";
++import { basePath } from "../lib/base-path";
++import { createHaPanelBridge } from "../lib/ha-panel-bridge";
++
++let navigateApp: ((path: string) => void) | null = null;
++
++function appPathname(): string {
++  const base = basePath();
++  const pathname = window.location.pathname;
++  return base !== "" && pathname.startsWith(base)
++    ? pathname.slice(base.length) || "/"
++    : pathname;
++}
++
++const haPanelBridge = createHaPanelBridge({
++  parent:
++    typeof window !== "undefined" &&
++    basePath() !== "" &&
++    window.parent !== window
++      ? window.parent
++      : null,
++  addMessageListener: (listener) => {
++    window.addEventListener("message", listener);
++    return () => window.removeEventListener("message", listener);
++  },
++  navigateApp: (path) => navigateApp?.(path),
++  currentAppPath: appPathname,
++});
++
++export function HaPanelBridge(): null {
++  const navigate = useNavigate();
++  const { pathname, search, hash } = useLocation();
++
++  useEffect(() => {
++    navigateApp = (path) => navigate(path, { replace: true });
++  }, [navigate]);
++
++  useEffect(() => {
++    haPanelBridge.start();
++  }, []);
++
++  useEffect(() => {
++    haPanelBridge.onAppLocation(`${pathname}${search}${hash}`);
++  }, [pathname, search, hash]);
++
++  return null;
++}
+diff --git a/apps/app/src/components/thread/timeline/ThreadTimelineRows.tsx b/apps/app/src/components/thread/timeline/ThreadTimelineRows.tsx
+index 2bb949be0..7d4129f36 100644
+--- a/apps/app/src/components/thread/timeline/ThreadTimelineRows.tsx
++++ b/apps/app/src/components/thread/timeline/ThreadTimelineRows.tsx
+@@ -1,3 +1,4 @@
++import { appRouteUrl } from "../../../lib/ha-panel-bridge";
+ import {
+   createContext,
+   memo,
+@@ -932,14 +933,13 @@ const ConversationRowContent = memo(function ConversationRowContent({
+       ? undefined
+       : () => {
+           void copyToClipboardWithToast(
+-            new URL(
++            appRouteUrl(
+               getMessageLinkPath({
+                 projectId,
+                 threadId: row.threadId,
+                 seq: row.messageSeq,
+               }),
+-              window.location.origin,
+-            ).toString(),
++            ),
+             {
+               successMessage: "Message link copied",
+               errorMessage: "Failed to copy message link",
+diff --git a/apps/app/src/lib/ha-panel-bridge.test.ts b/apps/app/src/lib/ha-panel-bridge.test.ts
+new file mode 100644
+index 000000000..b7ac1c654
+--- /dev/null
++++ b/apps/app/src/lib/ha-panel-bridge.test.ts
+@@ -0,0 +1,186 @@
++import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
++import { appRouteUrl, createHaPanelBridge } from "./ha-panel-bridge";
++
++interface Harness {
++  parent: { postMessage: ReturnType<typeof vi.fn> };
++  posted: () => unknown[];
++  deliver: (data: unknown, source?: unknown) => void;
++  navigateApp: ReturnType<typeof vi.fn>;
++  appPath: { value: string };
++  bridge: ReturnType<typeof createHaPanelBridge>;
++}
++
++function harness(options: { deliverOnSubscribe?: unknown } = {}): Harness {
++  const parent = { postMessage: vi.fn() };
++  let listener: ((event: MessageEvent) => void) | null = null;
++  const appPath = { value: "/" };
++  const navigateApp = vi.fn((path: string) => {
++    appPath.value = path;
++  });
++  const deliver = (data: unknown, source: unknown = parent) => {
++    listener?.({ data, source } as unknown as MessageEvent);
++  };
++  const bridge = createHaPanelBridge({
++    parent,
++    addMessageListener: (fn) => {
++      listener = fn;
++      if (options.deliverOnSubscribe !== undefined) {
++        deliver(options.deliverOnSubscribe);
++      }
++      return () => {
++        listener = null;
++      };
++    },
++    navigateApp,
++    currentAppPath: () => appPath.value,
++  });
++  return {
++    parent,
++    posted: () => parent.postMessage.mock.calls.map((call) => call[0]),
++    deliver,
++    navigateApp,
++    appPath,
++    bridge,
++  };
++}
++
++function properties(prefix: string, path: string) {
++  return { type: "home-assistant/properties", route: { prefix, path } };
++}
++
++describe("HA panel bridge", () => {
++  beforeEach(() => {
++    vi.stubGlobal("window", {
++      location: { origin: "https://ha.example.org" },
++      __BB_BASE_PATH__: "/api/hassio_ingress/T",
++    });
++  });
++
++  afterEach(() => {
++    vi.unstubAllGlobals();
++  });
++
++  it("subscribes on start", () => {
++    const h = harness();
++    h.bridge.start();
++    expect(h.posted()[0]).toEqual({
++      type: "home-assistant/subscribe-properties",
++    });
++    h.bridge.stop();
++  });
++
++  it("navigates the app to HA's route", () => {
++    const h = harness();
++    h.bridge.start();
++    h.deliver(properties("/addon", "/projects/p/threads/t"));
++    expect(h.navigateApp).toHaveBeenCalledWith("/projects/p/threads/t");
++    h.bridge.stop();
++  });
++
++  it("treats HA's empty panel path as the app root", () => {
++    const h = harness();
++    h.bridge.start();
++    h.deliver(properties("/addon", ""));
++    expect(h.navigateApp).not.toHaveBeenCalled();
++    h.bridge.stop();
++  });
++
++  it("reports app navigation to HA", () => {
++    const h = harness();
++    h.bridge.start();
++    h.deliver(properties("/addon", ""));
++    h.bridge.onAppLocation("/projects/p?tab=x#m");
++    expect(h.posted()).toContainEqual({
++      type: "home-assistant/navigate",
++      path: "/addon/projects/p?tab=x#m",
++      options: { replace: true },
++    });
++    h.bridge.stop();
++  });
++
++  it("does not echo HA's own route back", () => {
++    const h = harness();
++    h.bridge.start();
++    h.deliver(properties("/addon", "/x"));
++    expect(h.navigateApp).toHaveBeenCalledTimes(1);
++    h.bridge.onAppLocation("/x");
++    expect(
++      h
++        .posted()
++        .filter(
++          (message) =>
++            (message as { type?: string }).type === "home-assistant/navigate",
++        ),
++    ).toHaveLength(0);
++    h.deliver(properties("/addon", "/x"));
++    expect(h.navigateApp).toHaveBeenCalledTimes(1);
++    h.appPath.value = "/y";
++    h.bridge.onAppLocation("/y");
++    h.deliver(properties("/addon", "/y"));
++    expect(h.navigateApp).toHaveBeenCalledTimes(1);
++    h.bridge.stop();
++  });
++
++  it("applies route received before first render", () => {
++    const h = harness({
++      deliverOnSubscribe: properties("/addon", "/projects/p/threads/t"),
++    });
++    h.bridge.start();
++    expect(h.navigateApp).toHaveBeenCalledTimes(1);
++    expect(h.navigateApp).toHaveBeenCalledWith("/projects/p/threads/t");
++    h.bridge.stop();
++  });
++
++  it("ignores messages from other sources and malformed payloads", () => {
++    const h = harness();
++    h.bridge.start();
++    h.deliver(properties("/addon", "/evil"), {});
++    h.deliver({ type: "home-assistant/properties", route: { prefix: 1 } });
++    h.deliver({ type: "home-assistant/properties" });
++    h.deliver("noise");
++    expect(h.navigateApp).not.toHaveBeenCalled();
++    expect(h.bridge.haPanelPrefix()).toBeNull();
++    h.bridge.stop();
++  });
++
++  it("does not report navigation before HA's route is known", () => {
++    const h = harness();
++    h.bridge.start();
++    h.bridge.onAppLocation("/projects/p");
++    expect(h.posted()).toHaveLength(1);
++    h.bridge.stop();
++  });
++
++  it("inactive without a parent", () => {
++    const bridge = createHaPanelBridge({
++      parent: null,
++      addMessageListener: () => () => {},
++      navigateApp: vi.fn(),
++      currentAppPath: () => "/",
++    });
++    bridge.start();
++    bridge.onAppLocation("/a");
++    expect(bridge.haPanelPrefix()).toBeNull();
++    expect(appRouteUrl("/a")).toBe(
++      "https://ha.example.org/api/hassio_ingress/T/a",
++    );
++    bridge.stop();
++  });
++
++  it("appRouteUrl falls back to the origin without a base path", () => {
++    vi.stubGlobal("window", { location: { origin: "http://127.0.0.1:38886" } });
++    expect(appRouteUrl("/a")).toBe("http://127.0.0.1:38886/a");
++  });
++
++  it("appRouteUrl uses HA prefix once known", () => {
++    const h = harness();
++    h.bridge.start();
++    h.deliver(properties("/addon", ""));
++    expect(h.bridge.haPanelPrefix()).toBe("/addon");
++    expect(appRouteUrl("/a")).toBe("https://ha.example.org/addon/a");
++    h.bridge.stop();
++    expect(appRouteUrl("/a")).toBe(
++      "https://ha.example.org/api/hassio_ingress/T/a",
++    );
++  });
++});
+diff --git a/apps/app/src/lib/ha-panel-bridge.ts b/apps/app/src/lib/ha-panel-bridge.ts
+new file mode 100644
+index 000000000..05dade3c5
+--- /dev/null
++++ b/apps/app/src/lib/ha-panel-bridge.ts
+@@ -0,0 +1,99 @@
++import { basePath } from "./base-path";
++
++const SUBSCRIBE = "home-assistant/subscribe-properties";
++const PROPERTIES = "home-assistant/properties";
++const NAVIGATE = "home-assistant/navigate";
++
++interface HaPanelBridgeDeps {
++  parent: Pick<Window, "postMessage"> | null;
++  addMessageListener: (listener: (event: MessageEvent) => void) => () => void;
++  navigateApp: (path: string) => void;
++  currentAppPath: () => string;
++}
++
++interface HaPanelBridge {
++  start(): void;
++  onAppLocation(path: string): void;
++  haPanelPrefix(): string | null;
++  stop(): void;
++}
++
++interface HaRoute {
++  prefix: string;
++  path: string;
++}
++
++let activeHaPanelPrefix: string | null = null;
++
++function parseHaRoute(data: unknown): HaRoute | null {
++  if (typeof data !== "object" || data === null) return null;
++  const message = data as { type?: unknown; route?: unknown };
++  if (message.type !== PROPERTIES) return null;
++  const route = message.route as { prefix?: unknown; path?: unknown } | null;
++  if (
++    typeof route !== "object" ||
++    route === null ||
++    typeof route.prefix !== "string" ||
++    typeof route.path !== "string"
++  ) {
++    return null;
++  }
++  return { prefix: route.prefix, path: route.path };
++}
++
++function pathnameOf(path: string): string {
++  const end = path.search(/[?#]/u);
++  const pathname = end === -1 ? path : path.slice(0, end);
++  return pathname === "" ? "/" : pathname;
++}
++
++export function createHaPanelBridge(deps: HaPanelBridgeDeps): HaPanelBridge {
++  let prefix: string | null = null;
++  let lastHaPath: string | null = null;
++  let removeListener: (() => void) | null = null;
++
++  const handleMessage = (event: MessageEvent) => {
++    if (event.source !== deps.parent) return;
++    const route = parseHaRoute(event.data);
++    if (route === null) return;
++    prefix = route.prefix;
++    activeHaPanelPrefix = route.prefix;
++    lastHaPath = pathnameOf(route.path);
++    if (pathnameOf(deps.currentAppPath()) !== lastHaPath) {
++      deps.navigateApp(lastHaPath);
++    }
++  };
++
++  return {
++    start() {
++      if (deps.parent === null || removeListener !== null) return;
++      removeListener = deps.addMessageListener(handleMessage);
++      deps.parent.postMessage({ type: SUBSCRIBE }, "*");
++    },
++    onAppLocation(path) {
++      if (deps.parent === null || prefix === null) return;
++      const pathname = pathnameOf(path);
++      if (pathname === lastHaPath) return;
++      lastHaPath = pathname;
++      const target = path === "/" ? prefix : `${prefix}${path}`;
++      deps.parent.postMessage(
++        { type: NAVIGATE, path: target, options: { replace: true } },
++        "*",
++      );
++    },
++    haPanelPrefix() {
++      return prefix;
++    },
++    stop() {
++      removeListener?.();
++      removeListener = null;
++      prefix = null;
++      lastHaPath = null;
++      activeHaPanelPrefix = null;
++    },
++  };
++}
++
++export function appRouteUrl(path: string): string {
++  return `${window.location.origin}${activeHaPanelPrefix ?? basePath()}${path}`;
++}
+diff --git a/apps/app/src/lib/thread-actions/core-thread-actions.ts b/apps/app/src/lib/thread-actions/core-thread-actions.ts
+index ac95570de..a92e66cca 100644
+--- a/apps/app/src/lib/thread-actions/core-thread-actions.ts
++++ b/apps/app/src/lib/thread-actions/core-thread-actions.ts
+@@ -1,3 +1,4 @@
++import { appRouteUrl } from "../ha-panel-bridge";
+ import { useLayoutEffect, useMemo, useRef } from "react";
+ import { useAtomValue } from "jotai";
+ import { useQueryClient } from "@tanstack/react-query";
+@@ -28,10 +29,9 @@ function coreThreadAction<Data>(
+ }
+ 
+ export function getThreadUrl(thread: PluginThreadActionTarget): string {
+-  return new URL(
++  return appRouteUrl(
+     getThreadRoutePath({ projectId: thread.projectId, threadId: thread.id }),
+-    window.location.origin,
+-  ).toString();
++  );
+ }
+ 
+ interface SplitAvailability {
+diff --git a/apps/app/src/main.tsx b/apps/app/src/main.tsx
+index c81d3b41e..eaba053f9 100644
+--- a/apps/app/src/main.tsx
++++ b/apps/app/src/main.tsx
+@@ -1,3 +1,4 @@
++import { HaPanelBridge } from "./components/HaPanelBridge";
+ import { StrictMode } from "react";
+ import { createRoot } from "react-dom/client";
+ import { QueryClientProvider } from "@tanstack/react-query";
+@@ -51,6 +52,7 @@ createRoot(document.getElementById("root")!, {
+     <AppErrorBoundary>
+       <QueryClientProvider client={appQueryClient}>
+         <BrowserRouter basename={basePath() || undefined}>
++          <HaPanelBridge />
+           <App />
+           <AppToaster />
+           <ApplicationUrlDialog />
