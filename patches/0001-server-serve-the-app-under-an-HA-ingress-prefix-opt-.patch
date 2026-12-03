@@ -1,4 +1,4 @@
-From c7be620a37f012e27186d32f4abefb19aeb5588b Mon Sep 17 00:00:00 2001
+From 9ec7a311b91cf3aed3300bb2fd0e3b414c3daa04 Mon Sep 17 00:00:00 2001
 From: s1mptom <zikomar@gmail.com>
 Date: Wed, 2 Dec 2026 00:29:17 +0000
 Subject: [PATCH 1/4] server: serve the app under an HA ingress prefix (opt-in)
@@ -12,9 +12,9 @@ Without the flag or with an invalid header nothing changes.
  apps/server/src/browser-request-guard.ts      | 21 +++-
  apps/server/src/ingress-path.test.ts          | 69 +++++++++++++
  apps/server/src/ingress-path.ts               | 35 +++++++
- apps/server/src/server.ts                     | 18 +++-
- apps/server/src/static-shell.test.ts          | 65 +++++++++++-
- 6 files changed, 300 insertions(+), 7 deletions(-)
+ apps/server/src/server.ts                     | 25 ++++-
+ apps/server/src/static-shell.test.ts          | 81 ++++++++++++++-
+ 6 files changed, 321 insertions(+), 9 deletions(-)
  create mode 100644 apps/server/src/browser-request-guard.ingress.test.ts
  create mode 100644 apps/server/src/ingress-path.test.ts
  create mode 100644 apps/server/src/ingress-path.ts
@@ -125,7 +125,7 @@ index 000000000..af5030b57
 +  });
 +});
 diff --git a/apps/server/src/browser-request-guard.ts b/apps/server/src/browser-request-guard.ts
-index 801ba548a..37b3c1fca 100644
+index b3ce7d240..92dc02e8b 100644
 --- a/apps/server/src/browser-request-guard.ts
 +++ b/apps/server/src/browser-request-guard.ts
 @@ -3,6 +3,7 @@ import {
@@ -133,10 +133,10 @@ index 801ba548a..37b3c1fca 100644
    type BuildLocalAppOriginsArgs,
  } from "@bb/config/local-app-origins";
 +import { resolveIngressPrefix } from "./ingress-path.js";
+ import { availableServerAccessOrigins } from "./services/plugins/plugin-server-access-registry.js";
  import type { ServerRuntimeConfig } from "./types.js";
  
- interface BrowserRequestGuardDeps {
-@@ -98,10 +99,17 @@ function isTrustedHostname(
+@@ -101,10 +102,17 @@ function isTrustedHostname(
    );
  }
  
@@ -154,7 +154,7 @@ index 801ba548a..37b3c1fca 100644
    const host = context.req.header("host") ?? new URL(context.req.url).host;
    const target = parseRequestHost(host, "http:");
    if (target !== null && isTrustedHostname(target.hostname, deps)) {
-@@ -158,10 +166,17 @@ function isTrustedOrigin(
+@@ -162,10 +170,17 @@ function isTrustedOrigin(
      return true;
    }
  
@@ -292,10 +292,10 @@ index 000000000..31f0379bd
 +  return prefixed.replace(/<head(\s[^>]*)?>/iu, (head) => `${head}${script}`);
 +}
 diff --git a/apps/server/src/server.ts b/apps/server/src/server.ts
-index 493d251ae..f7569bb7f 100644
+index 1ce30e77b..ae34f1c18 100644
 --- a/apps/server/src/server.ts
 +++ b/apps/server/src/server.ts
-@@ -131,6 +131,10 @@ import {
+@@ -133,6 +133,10 @@ import {
    browserRequestProblem,
    requestHostProblem,
  } from "./browser-request-guard.js";
@@ -306,7 +306,7 @@ index 493d251ae..f7569bb7f 100644
  import {
    callPluginHostRpc,
    disposePluginHostWorkers,
-@@ -308,12 +312,17 @@ export function registerStaticAppRoutes(
+@@ -309,18 +313,26 @@ export function registerStaticAppRoutes(
  
    const serveAppShell = async (
      ifNoneMatchHeader: string | undefined,
@@ -325,7 +325,18 @@ index 493d251ae..f7569bb7f 100644
      const etag = `W/"${createHash("sha256").update(html).digest("hex").slice(0, 32)}"`;
      const headers = new Headers();
      headers.set("cache-control", STATIC_INDEX_CACHE_CONTROL);
-@@ -358,13 +367,16 @@ export function registerStaticAppRoutes(
+     headers.set("etag", etag);
+-    headers.set("content-security-policy", "frame-ancestors 'none'");
+-    headers.set("x-frame-options", "DENY");
++    headers.set(
++      "content-security-policy",
++      ingressPrefix === null ? "frame-ancestors 'none'" : "frame-ancestors 'self'",
++    );
++    headers.set("x-frame-options", ingressPrefix === null ? "DENY" : "SAMEORIGIN");
+     if (requestMatchesEntityTag(ifNoneMatchHeader, etag)) {
+       return new Response(null, { status: 304, headers });
+     }
+@@ -361,13 +373,16 @@ export function registerStaticAppRoutes(
  
    app.get("*", async (context) => {
      const ifNoneMatchHeader = context.req.header("if-none-match");
@@ -343,7 +354,7 @@ index 493d251ae..f7569bb7f 100644
      }
      try {
        const fileStat = await stat(filePath);
-@@ -381,7 +393,7 @@ export function registerStaticAppRoutes(
+@@ -384,7 +399,7 @@ export function registerStaticAppRoutes(
      if (urlPath.startsWith("/assets/")) {
        return context.notFound();
      }
@@ -353,7 +364,7 @@ index 493d251ae..f7569bb7f 100644
  }
  
 diff --git a/apps/server/src/static-shell.test.ts b/apps/server/src/static-shell.test.ts
-index fbf6ddfcd..9d0e67937 100644
+index 4b37c71f0..d9ed6cef5 100644
 --- a/apps/server/src/static-shell.test.ts
 +++ b/apps/server/src/static-shell.test.ts
 @@ -2,7 +2,7 @@ import { mkdtemp, writeFile } from "node:fs/promises";
@@ -365,7 +376,7 @@ index fbf6ddfcd..9d0e67937 100644
  import { registerStaticAppRoutes, renderJsonScriptElement } from "./server.js";
  
  function scriptJson(html: string): unknown {
-@@ -105,6 +105,69 @@ describe("app shell serving", () => {
+@@ -125,6 +125,85 @@ describe("app shell serving", () => {
    });
  });
  
@@ -422,6 +433,22 @@ index fbf6ddfcd..9d0e67937 100644
 +      headers: { "x-ingress-path": "/api/hassio_ingress/TOKEN" },
 +    });
 +    expect(prefixed.headers.get("etag")).not.toBe(plain.headers.get("etag"));
++  });
++
++  it("lets the same-origin HA panel frame an ingress shell and still denies framing otherwise", async () => {
++    vi.stubEnv("BB_TRUST_INGRESS_PATH", "1");
++    const ingress = await app.request("/threads/t", {
++      headers: { "x-ingress-path": "/api/hassio_ingress/TOKEN" },
++    });
++    expect(ingress.headers.get("content-security-policy")).toBe(
++      "frame-ancestors 'self'",
++    );
++    expect(ingress.headers.get("x-frame-options")).toBe("SAMEORIGIN");
++    const direct = await app.request("/threads/t");
++    expect(direct.headers.get("content-security-policy")).toBe(
++      "frame-ancestors 'none'",
++    );
++    expect(direct.headers.get("x-frame-options")).toBe("DENY");
 +  });
 +
 +  it("ignores the ingress header without the flag", async () => {

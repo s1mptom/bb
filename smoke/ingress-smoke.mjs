@@ -76,6 +76,7 @@ async function retry(fn) {
 
 const artifacts = process.env.SMOKE_ARTIFACTS;
 let activePages = [];
+const pageErrors = [];
 
 async function check(name, fn) {
   try {
@@ -91,6 +92,7 @@ async function check(name, fn) {
       }
     }
     console.log(`FAIL ${name}: ${error instanceof Error ? error.message : error}`);
+    for (const line of pageErrors.splice(0, 10)) console.log(`     page: ${line}`);
   }
 }
 
@@ -136,6 +138,10 @@ try {
   proxy = await startIngressProxy({ listenPort: PROXY_PORT, upstreamPort: BB_PORT });
   browser = await chromium.launch({ executablePath: process.env.SMOKE_CHROMIUM || undefined });
   const context = await browser.newContext();
+  context.on("weberror", (error) => pageErrors.push(`error ${error.error().message}`));
+  context.on("console", (message) => {
+    if (message.type() === "error") pageErrors.push(`console ${message.text()}`);
+  });
   const page = await context.newPage();
   activePages = [page];
   const sockets = [];

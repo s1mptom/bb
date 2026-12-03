@@ -1,4 +1,4 @@
-From 89f60cc9bf2f63b70204ec7b9e7e642b378950d5 Mon Sep 17 00:00:00 2001
+From 655019f22464dd90e59cdea8b56a3cb72f46e675 Mon Sep 17 00:00:00 2001
 From: s1mptom <zikomar@gmail.com>
 Date: Wed, 2 Dec 2026 00:36:05 +0000
 Subject: [PATCH 2/4] app: derive every app URL from the injected base path
@@ -13,13 +13,13 @@ remaining same-origin root fetch, including bundled plugin frontends.
  .../src/components/plugin/ProviderIcon.tsx    |   3 +-
  .../plugin/base-path-logos.test.tsx           |  44 ++++++++
  .../plugin/management/plugin-ui.tsx           |   3 +-
- apps/app/src/hooks/usePluginFrontendBoot.ts   |   6 +-
+ apps/app/src/hooks/usePluginFrontendBoot.ts   |   9 +-
  apps/app/src/lib/api-server.ts                |   4 +-
  apps/app/src/lib/base-path.test.ts            | 103 ++++++++++++++++++
  apps/app/src/lib/base-path.ts                 |  84 ++++++++++++++
  apps/app/src/lib/dev-websocket-url.test.ts    |  14 ++-
  apps/app/src/lib/dev-websocket-url.ts         |   4 +-
- apps/app/src/lib/plugin-frontend.ts           |  23 +++-
+ apps/app/src/lib/plugin-frontend.ts           |  25 ++++-
  apps/app/src/lib/save-file.test.ts            |  17 +++
  apps/app/src/lib/save-file.ts                 |   3 +-
  apps/app/src/lib/sdk.ts                       |   4 +-
@@ -33,7 +33,7 @@ remaining same-origin root fetch, including bundled plugin frontends.
  plugins/inline-vis/app.tsx                    |   7 +-
  .../tasks/views/activity/task-activity.tsx    |   5 +-
  plugins/tasks/views/detail/attachments.tsx    |   7 +-
- 24 files changed, 402 insertions(+), 34 deletions(-)
+ 24 files changed, 405 insertions(+), 36 deletions(-)
  create mode 100644 apps/app/src/components/plugin/base-path-logos.test.tsx
  create mode 100644 apps/app/src/lib/base-path.test.ts
  create mode 100644 apps/app/src/lib/base-path.ts
@@ -168,7 +168,7 @@ index cc4b7a1d5..5b4963147 100644
        aria-hidden="true"
        data-testid={`plugin-settings-logo-${plugin.id}`}
 diff --git a/apps/app/src/hooks/usePluginFrontendBoot.ts b/apps/app/src/hooks/usePluginFrontendBoot.ts
-index 4f380713c..b4ff5d2a5 100644
+index 021aac766..5e10498d3 100644
 --- a/apps/app/src/hooks/usePluginFrontendBoot.ts
 +++ b/apps/app/src/hooks/usePluginFrontendBoot.ts
 @@ -1,3 +1,4 @@
@@ -176,18 +176,22 @@ index 4f380713c..b4ff5d2a5 100644
  import { useEffect } from "react";
  import {
    PLUGIN_FRONTEND_BOOT_TIMEOUT_MS,
-@@ -47,8 +48,9 @@ export function usePluginFrontendBoot(): void {
+@@ -49,11 +50,11 @@ export function usePluginFrontendBoot(): void {
            const bundle = plugin.app.bundle;
            if (bundle === null || !bundle.compatible) continue;
            warmPluginRuntimeGroups(bundle.runtimeSlots);
 -          prefetchPluginModule(bundle.jsUrl);
+-          for (const url of bundle.staticChunkUrls) prefetchPluginModule(url);
 -          if (bundle.cssUrl !== null) prefetchPluginCss(bundle.cssUrl);
 +          prefetchPluginModule(withBasePath(bundle.jsUrl));
-+          if (bundle.cssUrl !== null)
-+            prefetchPluginCss(withBasePath(bundle.cssUrl));
++          for (const url of bundle.staticChunkUrls) prefetchPluginModule(withBasePath(url));
++          if (bundle.cssUrl !== null) prefetchPluginCss(withBasePath(bundle.cssUrl));
+           if (pageParts.some((part) => namesPlugin(part, pluginId))) {
+-            for (const url of bundle.lazyChunkUrls) prefetchPluginModule(url);
++            for (const url of bundle.lazyChunkUrls) prefetchPluginModule(withBasePath(url));
+           }
          }
        })
-       .catch(() => {});
 diff --git a/apps/app/src/lib/api-server.ts b/apps/app/src/lib/api-server.ts
 index 8440b7339..96ca2f9f0 100644
 --- a/apps/app/src/lib/api-server.ts
@@ -455,15 +459,15 @@ index 7793c0d7d..5527e4fed 100644
    );
  }
 diff --git a/apps/app/src/lib/plugin-frontend.ts b/apps/app/src/lib/plugin-frontend.ts
-index 45c0b04ae..90d309d3c 100644
+index ea8a56c86..486f50fd3 100644
 --- a/apps/app/src/lib/plugin-frontend.ts
 +++ b/apps/app/src/lib/plugin-frontend.ts
 @@ -1,3 +1,4 @@
 +import { withBasePath, withOptionalBasePath } from "./base-path";
- import * as questionFormHost from "@bb/shared-ui/question-form-host";
  import * as voiceInputTextarea from "@bb/shared-ui/voice-input-textarea";
  import * as react from "react";
-@@ -299,16 +300,19 @@ export async function fetchFrontendCandidates(
+ import * as reactDom from "react-dom";
+@@ -336,16 +337,19 @@ export async function fetchFrontendCandidates(
    const logoUrls = new Map<string, PluginLogoUrls>();
    const assetIcons = new Map<string, string>();
    for (const plugin of plugins) {
@@ -488,7 +492,7 @@ index 45c0b04ae..90d309d3c 100644
      });
      if (
        plugin.status !== "running" &&
-@@ -319,7 +323,14 @@ export async function fetchFrontendCandidates(
+@@ -356,7 +360,16 @@ export async function fetchFrontendCandidates(
      }
      const bundle = plugin.app.bundle;
      if (bundle === null) continue;
@@ -499,6 +503,8 @@ index 45c0b04ae..90d309d3c 100644
 +        ...bundle,
 +        jsUrl: withBasePath(bundle.jsUrl),
 +        cssUrl: withOptionalBasePath(bundle.cssUrl),
++        staticChunkUrls: bundle.staticChunkUrls.map(withBasePath),
++        lazyChunkUrls: bundle.lazyChunkUrls.map(withBasePath),
 +      },
 +    });
    }
@@ -567,39 +573,39 @@ index af12b3e87..4d34ddd70 100644
  export const sdk = createBrowserBbSdk({
    baseUrl: BASE_URL,
 diff --git a/apps/app/src/main.tsx b/apps/app/src/main.tsx
-index 5b4668bce..c81d3b41e 100644
+index 8e0026bbb..d2e9c6010 100644
 --- a/apps/app/src/main.tsx
 +++ b/apps/app/src/main.tsx
-@@ -2,6 +2,7 @@ import { StrictMode } from "react";
- import { createRoot } from "react-dom/client";
+@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
  import { QueryClientProvider } from "@tanstack/react-query";
  import { BrowserRouter } from "react-router-dom";
+ import { PluginActionContextProvider } from "./lib/plugin-action-context-provider";
 +import { basePath, installBasePathFetch } from "./lib/base-path";
  import { App } from "./App";
  import { AppErrorBoundary } from "./components/AppErrorBoundary";
  import { ApplicationUrlDialog } from "./components/ApplicationUrlDialog";
-@@ -19,6 +20,7 @@ import { installStaleChunkRecovery } from "./lib/stale-chunk-recovery";
- import { moveStylesheetPropertiesToRegistry } from "./lib/stylesheet-property-registry";
+@@ -21,6 +22,7 @@ import { moveStylesheetPropertiesToRegistry } from "./lib/stylesheet-property-re
+ import { installTouchSelectionPassthrough } from "./lib/touch-selection-passthrough";
  import "./app.css";
  
 +installBasePathFetch();
  installStaleChunkRecovery();
  installForeignDomMutationGuard();
- 
-@@ -48,7 +50,7 @@ createRoot(document.getElementById("root")!, {
+ installTouchSelectionPassthrough(document);
+@@ -51,7 +53,7 @@ createRoot(document.getElementById("root")!, {
    <StrictMode>
      <AppErrorBoundary>
        <QueryClientProvider client={appQueryClient}>
 -        <BrowserRouter>
 +        <BrowserRouter basename={basePath() || undefined}>
-           <App />
-           <AppToaster />
-           <ApplicationUrlDialog />
+           <PluginActionContextProvider>
+             <App />
+           </PluginActionContextProvider>
 diff --git a/apps/app/vite.config.ts b/apps/app/vite.config.ts
-index 1adb58180..e20c6b3bf 100644
+index efdee1a28..fae30cfe8 100644
 --- a/apps/app/vite.config.ts
 +++ b/apps/app/vite.config.ts
-@@ -31,6 +31,19 @@ export const sharedViteConfig = {
+@@ -33,6 +33,19 @@ export const sharedViteConfig = {
      }),
    ],
    cacheDir: "node_modules/.vite/app",
@@ -620,10 +626,10 @@ index 1adb58180..e20c6b3bf 100644
      reportCompressedSize: false,
      assetsInlineLimit: (filePath) =>
 diff --git a/packages/shared-ui/package.json b/packages/shared-ui/package.json
-index 99a648cad..aeda665c3 100644
+index 4bc45bb61..a354a258b 100644
 --- a/packages/shared-ui/package.json
 +++ b/packages/shared-ui/package.json
-@@ -509,6 +509,11 @@
+@@ -559,6 +559,11 @@
        "types": "./src/lib/absolute-file-path.ts",
        "default": "./src/lib/absolute-file-path.ts"
      },
@@ -738,7 +744,7 @@ index 000000000..e9626c2bd
 +  return `${base}${path}`;
 +}
 diff --git a/plugins/docs/app.tsx b/plugins/docs/app.tsx
-index 0a19b49c5..1236f68ee 100644
+index 91e3a1bac..2c7633808 100644
 --- a/plugins/docs/app.tsx
 +++ b/plugins/docs/app.tsx
 @@ -1,3 +1,4 @@
@@ -746,7 +752,7 @@ index 0a19b49c5..1236f68ee 100644
  import {
    useCallback,
    useEffect,
-@@ -189,7 +190,7 @@ function relativeFrom(base: string, target: string): string {
+@@ -209,7 +210,7 @@ function relativeFrom(base: string, target: string): string {
  
  function previewUrl(baseUrl: string, notePath: string, source: string): string {
    if (/^(https?:|data:|blob:|#)/i.test(source)) return source;
@@ -755,7 +761,7 @@ index 0a19b49c5..1236f68ee 100644
  }
  
  function displayMarkdown(
-@@ -1346,7 +1347,7 @@ function HtmlPreview({
+@@ -1393,7 +1394,7 @@ function HtmlPreview({
        className="min-h-0 flex-1 border-0 bg-white"
        sandbox="allow-scripts"
        title={title}
@@ -765,7 +771,7 @@ index 0a19b49c5..1236f68ee 100644
    );
  }
 diff --git a/plugins/inline-vis/app.tsx b/plugins/inline-vis/app.tsx
-index c8a5134fc..d365d9b06 100644
+index 47a2f4776..756c081f1 100644
 --- a/plugins/inline-vis/app.tsx
 +++ b/plugins/inline-vis/app.tsx
 @@ -1,3 +1,4 @@
@@ -782,7 +788,7 @@ index c8a5134fc..d365d9b06 100644
        target="_blank"
        rel="noopener noreferrer"
        aria-label={`Open ${file} in sidebar`}
-@@ -658,7 +659,7 @@ function InlineVisDirective({
+@@ -705,7 +706,7 @@ function InlineVisDirective({
          key={state.sha256}
          title={`inline-vis: ${state.file}`}
          content={state.content}
@@ -791,7 +797,7 @@ index c8a5134fc..d365d9b06 100644
          heightKey={state.sha256}
          requested={requestedHeight}
          action={
-@@ -728,7 +729,7 @@ function InlineVisFence({
+@@ -775,7 +776,7 @@ function InlineVisFence({
        <HtmlFrame
          title="inline-vis"
          content={code}
@@ -831,7 +837,7 @@ index 422f0da08..9e960f265 100644
            className="h-24 w-auto min-w-15 max-w-full cursor-zoom-in rounded-md border border-border bg-muted object-cover hover:border-input @2xl:h-32 @2xl:min-w-20"
          />
 diff --git a/plugins/tasks/views/detail/attachments.tsx b/plugins/tasks/views/detail/attachments.tsx
-index 0764c1412..2b68a454a 100644
+index 1987c8ec1..0ecbc3a69 100644
 --- a/plugins/tasks/views/detail/attachments.tsx
 +++ b/plugins/tasks/views/detail/attachments.tsx
 @@ -1,5 +1,6 @@
@@ -841,7 +847,7 @@ index 0764c1412..2b68a454a 100644
  import { attachmentDownloadUrl } from "../../shared/attachments.js";
  import type { Attachment } from "../../shared/contract.js";
  import { errorMessage } from "../../shared/errors.js";
-@@ -93,7 +94,7 @@ export function Lightbox({
+@@ -94,7 +95,7 @@ export function Lightbox({
        onClick={onClose}
      >
        <img
@@ -850,7 +856,7 @@ index 0764c1412..2b68a454a 100644
          alt={attachment.fileName}
          className="max-h-full max-w-full rounded-md shadow-md"
          onClick={(event) => event.stopPropagation()}
-@@ -190,7 +191,7 @@ export function AttachmentsGrid({
+@@ -191,7 +192,7 @@ export function AttachmentsGrid({
        className="flex items-center gap-2 rounded-md border border-border bg-card px-2.5 py-1.5 text-sm shadow-2xs"
      >
        <a
@@ -859,7 +865,7 @@ index 0764c1412..2b68a454a 100644
          download={attachment.fileName}
          onClick={(event) => {
            event.preventDefault();
-@@ -227,7 +228,7 @@ export function AttachmentsGrid({
+@@ -228,7 +229,7 @@ export function AttachmentsGrid({
          onClick={() => setLightbox(attachment)}
        >
          <img
