@@ -1,4 +1,4 @@
-From efc813ffc76fc202fed917a1ffa6dc7533fe218a Mon Sep 17 00:00:00 2001
+From 9b1eeeaff12c4c69ef52418bcc65d88682212ad7 Mon Sep 17 00:00:00 2001
 From: s1mptom <zikomar@gmail.com>
 Date: Wed, 2 Dec 2026 00:41:35 +0000
 Subject: [PATCH 3/4] app: follow HA's app-panel route and build links into the
@@ -76,7 +76,7 @@ index 000000000..351c558d4
 +  return null;
 +}
 diff --git a/apps/app/src/core-contributions/message-actions.ts b/apps/app/src/core-contributions/message-actions.ts
-index 3278349ad..6c62b7987 100644
+index dad0a6f51..fcf642901 100644
 --- a/apps/app/src/core-contributions/message-actions.ts
 +++ b/apps/app/src/core-contributions/message-actions.ts
 @@ -1,3 +1,4 @@
@@ -419,7 +419,7 @@ index 000000000..05dade3c5
 +  return `${window.location.origin}${activeHaPanelPrefix ?? basePath()}${path}`;
 +}
 diff --git a/apps/app/src/main.tsx b/apps/app/src/main.tsx
-index d2e9c6010..e1942c647 100644
+index 878654b2f..c82c7a3f7 100644
 --- a/apps/app/src/main.tsx
 +++ b/apps/app/src/main.tsx
 @@ -1,3 +1,4 @@
@@ -427,11 +427,11 @@ index d2e9c6010..e1942c647 100644
  import { StrictMode } from "react";
  import { createRoot } from "react-dom/client";
  import { QueryClientProvider } from "@tanstack/react-query";
-@@ -54,6 +55,7 @@ createRoot(document.getElementById("root")!, {
-     <AppErrorBoundary>
+@@ -91,6 +92,7 @@ createRoot(document.getElementById("root")!, {
        <QueryClientProvider client={appQueryClient}>
-         <BrowserRouter basename={basePath() || undefined}>
-+          <HaPanelBridge />
-           <PluginActionContextProvider>
-             <App />
-           </PluginActionContextProvider>
+         <AccessGate>
+           <BrowserRouter basename={basePath() || undefined}>
++            <HaPanelBridge />
+             <RouteNavigationProvider>
+               <PluginActionContextProvider>
+                 <App />

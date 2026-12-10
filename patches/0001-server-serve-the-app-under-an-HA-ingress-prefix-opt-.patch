@@ -1,4 +1,4 @@
-From 9ec7a311b91cf3aed3300bb2fd0e3b414c3daa04 Mon Sep 17 00:00:00 2001
+From c75571fb21369a1a4b508301d9b56787ab4dc812 Mon Sep 17 00:00:00 2001
 From: s1mptom <zikomar@gmail.com>
 Date: Wed, 2 Dec 2026 00:29:17 +0000
 Subject: [PATCH 1/4] server: serve the app under an HA ingress prefix (opt-in)
@@ -12,9 +12,9 @@ Without the flag or with an invalid header nothing changes.
  apps/server/src/browser-request-guard.ts      | 21 +++-
  apps/server/src/ingress-path.test.ts          | 69 +++++++++++++
  apps/server/src/ingress-path.ts               | 35 +++++++
- apps/server/src/server.ts                     | 25 ++++-
+ apps/server/src/server.ts                     | 20 +++-
  apps/server/src/static-shell.test.ts          | 81 ++++++++++++++-
- 6 files changed, 321 insertions(+), 9 deletions(-)
+ 6 files changed, 318 insertions(+), 7 deletions(-)
  create mode 100644 apps/server/src/browser-request-guard.ingress.test.ts
  create mode 100644 apps/server/src/ingress-path.test.ts
  create mode 100644 apps/server/src/ingress-path.ts
@@ -125,7 +125,7 @@ index 000000000..af5030b57
 +  });
 +});
 diff --git a/apps/server/src/browser-request-guard.ts b/apps/server/src/browser-request-guard.ts
-index b3ce7d240..92dc02e8b 100644
+index d46771096..d3cd44bb4 100644
 --- a/apps/server/src/browser-request-guard.ts
 +++ b/apps/server/src/browser-request-guard.ts
 @@ -3,6 +3,7 @@ import {
@@ -292,10 +292,10 @@ index 000000000..31f0379bd
 +  return prefixed.replace(/<head(\s[^>]*)?>/iu, (head) => `${head}${script}`);
 +}
 diff --git a/apps/server/src/server.ts b/apps/server/src/server.ts
-index 1ce30e77b..ae34f1c18 100644
+index 33c6cac14..a7ceb2531 100644
 --- a/apps/server/src/server.ts
 +++ b/apps/server/src/server.ts
-@@ -133,6 +133,10 @@ import {
+@@ -155,6 +155,10 @@ import {
    browserRequestProblem,
    requestHostProblem,
  } from "./browser-request-guard.js";
@@ -306,17 +306,18 @@ index 1ce30e77b..ae34f1c18 100644
  import {
    callPluginHostRpc,
    disposePluginHostWorkers,
-@@ -309,18 +313,26 @@ export function registerStaticAppRoutes(
+@@ -341,17 +345,27 @@ export function registerStaticAppRoutes(
  
-   const serveAppShell = async (
-     ifNoneMatchHeader: string | undefined,
-+    ingressPrefix: string | null,
-   ): Promise<Response> => {
+   const serveAppShell = async (context: Context): Promise<Response> => {
+     const ifNoneMatchHeader = context.req.header("if-none-match");
++    const ingressPrefix = resolveIngressPrefix(
++      context.req.header("x-ingress-path"),
++    );
      const template = await readFile(shellPath, "utf8");
 -    const html = template.replace(
 +    const rendered = template.replace(
        "</head>",
-       () => `${renderShellHead()}</head>`,
+       () => `${renderShellHead(context)}</head>`,
      );
 +    const html =
 +      ingressPrefix === null
@@ -336,33 +337,6 @@ index 1ce30e77b..ae34f1c18 100644
      if (requestMatchesEntityTag(ifNoneMatchHeader, etag)) {
        return new Response(null, { status: 304, headers });
      }
-@@ -361,13 +373,16 @@ export function registerStaticAppRoutes(
- 
-   app.get("*", async (context) => {
-     const ifNoneMatchHeader = context.req.header("if-none-match");
-+    const ingressPrefix = resolveIngressPrefix(
-+      context.req.header("x-ingress-path"),
-+    );
-     const urlPath = context.req.path === "/" ? "/index.html" : context.req.path;
-     const filePath = join(root, urlPath);
-     if (!filePath.startsWith(root)) {
-       return context.notFound();
-     }
-     if (filePath === shellPath) {
--      return serveAppShell(ifNoneMatchHeader);
-+      return serveAppShell(ifNoneMatchHeader, ingressPrefix);
-     }
-     try {
-       const fileStat = await stat(filePath);
-@@ -384,7 +399,7 @@ export function registerStaticAppRoutes(
-     if (urlPath.startsWith("/assets/")) {
-       return context.notFound();
-     }
--    return serveAppShell(ifNoneMatchHeader);
-+    return serveAppShell(ifNoneMatchHeader, ingressPrefix);
-   });
- }
- 
 diff --git a/apps/server/src/static-shell.test.ts b/apps/server/src/static-shell.test.ts
 index 4b37c71f0..d9ed6cef5 100644
 --- a/apps/server/src/static-shell.test.ts

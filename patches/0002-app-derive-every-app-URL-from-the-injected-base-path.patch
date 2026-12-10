@@ -1,4 +1,4 @@
-From 655019f22464dd90e59cdea8b56a3cb72f46e675 Mon Sep 17 00:00:00 2001
+From e82c7d46e11986eb68dc54fbde1f451661071b34 Mon Sep 17 00:00:00 2001
 From: s1mptom <zikomar@gmail.com>
 Date: Wed, 2 Dec 2026 00:36:05 +0000
 Subject: [PATCH 2/4] app: derive every app URL from the injected base path
@@ -168,7 +168,7 @@ index cc4b7a1d5..5b4963147 100644
        aria-hidden="true"
        data-testid={`plugin-settings-logo-${plugin.id}`}
 diff --git a/apps/app/src/hooks/usePluginFrontendBoot.ts b/apps/app/src/hooks/usePluginFrontendBoot.ts
-index 021aac766..5e10498d3 100644
+index 3032187fc..fa7a308c3 100644
 --- a/apps/app/src/hooks/usePluginFrontendBoot.ts
 +++ b/apps/app/src/hooks/usePluginFrontendBoot.ts
 @@ -1,3 +1,4 @@
@@ -459,7 +459,7 @@ index 7793c0d7d..5527e4fed 100644
    );
  }
 diff --git a/apps/app/src/lib/plugin-frontend.ts b/apps/app/src/lib/plugin-frontend.ts
-index ea8a56c86..486f50fd3 100644
+index dbcab06ff..3bd10dfb2 100644
 --- a/apps/app/src/lib/plugin-frontend.ts
 +++ b/apps/app/src/lib/plugin-frontend.ts
 @@ -1,3 +1,4 @@
@@ -467,7 +467,7 @@ index ea8a56c86..486f50fd3 100644
  import * as voiceInputTextarea from "@bb/shared-ui/voice-input-textarea";
  import * as react from "react";
  import * as reactDom from "react-dom";
-@@ -336,16 +337,19 @@ export async function fetchFrontendCandidates(
+@@ -332,16 +333,19 @@ export async function fetchFrontendCandidates(
    const logoUrls = new Map<string, PluginLogoUrls>();
    const assetIcons = new Map<string, string>();
    for (const plugin of plugins) {
@@ -492,7 +492,7 @@ index ea8a56c86..486f50fd3 100644
      });
      if (
        plugin.status !== "running" &&
-@@ -356,7 +360,16 @@ export async function fetchFrontendCandidates(
+@@ -352,7 +356,16 @@ export async function fetchFrontendCandidates(
      }
      const bundle = plugin.app.bundle;
      if (bundle === null) continue;
@@ -573,7 +573,7 @@ index af12b3e87..4d34ddd70 100644
  export const sdk = createBrowserBbSdk({
    baseUrl: BASE_URL,
 diff --git a/apps/app/src/main.tsx b/apps/app/src/main.tsx
-index 8e0026bbb..d2e9c6010 100644
+index 2a70dd230..878654b2f 100644
 --- a/apps/app/src/main.tsx
 +++ b/apps/app/src/main.tsx
 @@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
@@ -584,7 +584,7 @@ index 8e0026bbb..d2e9c6010 100644
  import { App } from "./App";
  import { AppErrorBoundary } from "./components/AppErrorBoundary";
  import { ApplicationUrlDialog } from "./components/ApplicationUrlDialog";
-@@ -21,6 +22,7 @@ import { moveStylesheetPropertiesToRegistry } from "./lib/stylesheet-property-re
+@@ -34,6 +35,7 @@ import { moveStylesheetPropertiesToRegistry } from "./lib/stylesheet-property-re
  import { installTouchSelectionPassthrough } from "./lib/touch-selection-passthrough";
  import "./app.css";
  
@@ -592,17 +592,17 @@ index 8e0026bbb..d2e9c6010 100644
  installStaleChunkRecovery();
  installForeignDomMutationGuard();
  installTouchSelectionPassthrough(document);
-@@ -51,7 +53,7 @@ createRoot(document.getElementById("root")!, {
-   <StrictMode>
+@@ -88,7 +90,7 @@ createRoot(document.getElementById("root")!, {
      <AppErrorBoundary>
        <QueryClientProvider client={appQueryClient}>
--        <BrowserRouter>
-+        <BrowserRouter basename={basePath() || undefined}>
-           <PluginActionContextProvider>
-             <App />
-           </PluginActionContextProvider>
+         <AccessGate>
+-          <BrowserRouter>
++          <BrowserRouter basename={basePath() || undefined}>
+             <RouteNavigationProvider>
+               <PluginActionContextProvider>
+                 <App />
 diff --git a/apps/app/vite.config.ts b/apps/app/vite.config.ts
-index efdee1a28..fae30cfe8 100644
+index 22e815d08..9f129cfca 100644
 --- a/apps/app/vite.config.ts
 +++ b/apps/app/vite.config.ts
 @@ -33,6 +33,19 @@ export const sharedViteConfig = {
@@ -626,10 +626,10 @@ index efdee1a28..fae30cfe8 100644
      reportCompressedSize: false,
      assetsInlineLimit: (filePath) =>
 diff --git a/packages/shared-ui/package.json b/packages/shared-ui/package.json
-index 4bc45bb61..a354a258b 100644
+index 6fe32edcb..5d30617f8 100644
 --- a/packages/shared-ui/package.json
 +++ b/packages/shared-ui/package.json
-@@ -559,6 +559,11 @@
+@@ -580,6 +580,11 @@
        "types": "./src/lib/absolute-file-path.ts",
        "default": "./src/lib/absolute-file-path.ts"
      },
@@ -744,7 +744,7 @@ index 000000000..e9626c2bd
 +  return `${base}${path}`;
 +}
 diff --git a/plugins/docs/app.tsx b/plugins/docs/app.tsx
-index 91e3a1bac..2c7633808 100644
+index d42a18e67..fc808f1c5 100644
 --- a/plugins/docs/app.tsx
 +++ b/plugins/docs/app.tsx
 @@ -1,3 +1,4 @@
@@ -752,7 +752,7 @@ index 91e3a1bac..2c7633808 100644
  import {
    useCallback,
    useEffect,
-@@ -209,7 +210,7 @@ function relativeFrom(base: string, target: string): string {
+@@ -210,7 +211,7 @@ function relativeFrom(base: string, target: string): string {
  
  function previewUrl(baseUrl: string, notePath: string, source: string): string {
    if (/^(https?:|data:|blob:|#)/i.test(source)) return source;
@@ -761,7 +761,7 @@ index 91e3a1bac..2c7633808 100644
  }
  
  function displayMarkdown(
-@@ -1393,7 +1394,7 @@ function HtmlPreview({
+@@ -1399,7 +1400,7 @@ function HtmlPreview({
        className="min-h-0 flex-1 border-0 bg-white"
        sandbox="allow-scripts"
        title={title}
@@ -771,7 +771,7 @@ index 91e3a1bac..2c7633808 100644
    );
  }
 diff --git a/plugins/inline-vis/app.tsx b/plugins/inline-vis/app.tsx
-index 47a2f4776..756c081f1 100644
+index 8bc9f7210..385c2eca3 100644
 --- a/plugins/inline-vis/app.tsx
 +++ b/plugins/inline-vis/app.tsx
 @@ -1,3 +1,4 @@
@@ -779,7 +779,7 @@ index 47a2f4776..756c081f1 100644
  import {
    useEffect,
    useLayoutEffect,
-@@ -339,7 +340,7 @@ function OpenPreviewAction({
+@@ -337,7 +338,7 @@ function OpenPreviewAction({
    }
    return (
      <a
@@ -788,7 +788,7 @@ index 47a2f4776..756c081f1 100644
        target="_blank"
        rel="noopener noreferrer"
        aria-label={`Open ${file} in sidebar`}
-@@ -705,7 +706,7 @@ function InlineVisDirective({
+@@ -712,7 +713,7 @@ function InlineVisDirective({
          key={state.sha256}
          title={`inline-vis: ${state.file}`}
          content={state.content}
@@ -797,7 +797,7 @@ index 47a2f4776..756c081f1 100644
          heightKey={state.sha256}
          requested={requestedHeight}
          action={
-@@ -775,7 +776,7 @@ function InlineVisFence({
+@@ -782,7 +783,7 @@ function InlineVisFence({
        <HtmlFrame
          title="inline-vis"
          content={code}
@@ -837,7 +837,7 @@ index 422f0da08..9e960f265 100644
            className="h-24 w-auto min-w-15 max-w-full cursor-zoom-in rounded-md border border-border bg-muted object-cover hover:border-input @2xl:h-32 @2xl:min-w-20"
          />
 diff --git a/plugins/tasks/views/detail/attachments.tsx b/plugins/tasks/views/detail/attachments.tsx
-index 1987c8ec1..0ecbc3a69 100644
+index 869d839cb..7ca3d4908 100644
 --- a/plugins/tasks/views/detail/attachments.tsx
 +++ b/plugins/tasks/views/detail/attachments.tsx
 @@ -1,5 +1,6 @@
@@ -847,7 +847,7 @@ index 1987c8ec1..0ecbc3a69 100644
  import { attachmentDownloadUrl } from "../../shared/attachments.js";
  import type { Attachment } from "../../shared/contract.js";
  import { errorMessage } from "../../shared/errors.js";
-@@ -94,7 +95,7 @@ export function Lightbox({
+@@ -95,7 +96,7 @@ export function Lightbox({
        onClick={onClose}
      >
        <img
@@ -856,7 +856,7 @@ index 1987c8ec1..0ecbc3a69 100644
          alt={attachment.fileName}
          className="max-h-full max-w-full rounded-md shadow-md"
          onClick={(event) => event.stopPropagation()}
-@@ -191,7 +192,7 @@ export function AttachmentsGrid({
+@@ -197,7 +198,7 @@ export function AttachmentsGrid({
        className="flex items-center gap-2 rounded-md border border-border bg-card px-2.5 py-1.5 text-sm shadow-2xs"
      >
        <a
@@ -865,7 +865,7 @@ index 1987c8ec1..0ecbc3a69 100644
          download={attachment.fileName}
          onClick={(event) => {
            event.preventDefault();
-@@ -228,7 +229,7 @@ export function AttachmentsGrid({
+@@ -234,7 +235,7 @@ export function AttachmentsGrid({
          onClick={() => setLightbox(attachment)}
        >
          <img
