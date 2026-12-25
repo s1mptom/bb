@@ -37,8 +37,8 @@ flag, or without the header, the rest of the build behaves exactly like upstream
 - **HA panel bridge:** speaks HA's app-panel protocol (`home-assistant/properties`,
   `home-assistant/navigate`), so HA's address bar follows bb, a reload returns to the
   same thread, and copied thread links open inside HA.
-- **Timeline scrolling** (always on): when Chromium stops scrolling a wide thread with the
-  wheel or trackpad, the app scrolls it instead. Works around upstream issue 3979.
+- **Timeline scrolling** (always on): transparent layers over the thread no longer keep
+  Chromium from picking what to scroll. Fixes upstream issue 3979.
 
 ## Releases
 

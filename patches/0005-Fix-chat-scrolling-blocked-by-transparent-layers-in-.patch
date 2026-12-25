@@ -1,0 +1,327 @@
+From d24da1f3b26a90a05a3c04e02b3afd71edbd78ca Mon Sep 17 00:00:00 2001
+From: root <1877789+s1mptom@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 20:00:01 +0000
+Subject: [PATCH] Fix chat scrolling blocked by transparent layers in Chromium
+
+The wrapper around the thread context card and the thread rail filled the
+whole timeline cell. pointer-events-none keeps it out of DOM hit testing, but
+Chromium's compositor still counts its box: together with the clickable card
+and rail it becomes one layer over the timeline that is only partly
+transparent to input. The compositor then cannot choose the scroller for any
+point of the timeline and asks the main thread for each gesture. On affected
+machines that request does not end in a scroll, which matches issue 3979.
+
+Let the compositor choose the scroller itself:
+
+- Give the wrapper no width and let its children extend to the left from the
+  same right edge. The card and the rail measure the pane from the element
+  around the scroller and the overlay instead, and the rail takes its width
+  from its content. The outline's container query needed a full-width wrapper
+  and repeated the rail's own width check at the default font size, so it goes.
+- Give the page timeline the opaque background its panel variant already has,
+  so the scroller is also composited on standard-density screens.
+- Put the split view's dimming scrim on its own layer, so it does not merge
+  with the clickable divider next to it.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ apps/app/src/app.css                          | 14 ----------
+ .../plugin/PluginThreadContextCard.test.tsx   |  4 +--
+ .../plugin/PluginThreadContextCard.tsx        | 14 ++++++----
+ .../plugin/PluginThreadRail.test.tsx          | 20 +++++++++++++-
+ .../components/plugin/PluginThreadRail.tsx    | 26 +++++++++----------
+ ...hreadPromptContextBanner.segments.test.tsx |  2 +-
+ .../ui/bottom-anchored-scroll-body.test.tsx   | 22 ++++++++++++++++
+ .../ui/bottom-anchored-scroll-body.tsx        |  7 +++--
+ .../views/thread-detail/SplitThreadArea.tsx   |  2 +-
+ .../src/views/thread-detail/ThreadScreen.tsx  |  2 +-
+ docs/api_to_audit.md                          |  7 ++---
+ 11 files changed, 76 insertions(+), 44 deletions(-)
+
+diff --git a/apps/app/src/app.css b/apps/app/src/app.css
+index afbdfec..988bfa9 100644
+--- a/apps/app/src/app.css
++++ b/apps/app/src/app.css
+@@ -279,20 +279,6 @@
+     container-name: follow-up-composer;
+   }
+ 
+-  [data-scroll-overlay] {
+-    container: scroll-overlay / inline-size;
+-  }
+-
+-  [data-thread-toc] {
+-    display: none;
+-  }
+-
+-  @container scroll-overlay (min-width: 56rem) {
+-    [data-thread-toc] {
+-      display: block;
+-    }
+-  }
+-
+   [data-promptbox-compact-label] {
+     display: none;
+     min-inline-size: 0;
+diff --git a/apps/app/src/components/plugin/PluginThreadContextCard.test.tsx b/apps/app/src/components/plugin/PluginThreadContextCard.test.tsx
+index af8bf55..9742e5e 100644
+--- a/apps/app/src/components/plugin/PluginThreadContextCard.test.tsx
++++ b/apps/app/src/components/plugin/PluginThreadContextCard.test.tsx
+@@ -160,7 +160,7 @@ function renderPane({
+                 <ThreadContextCardHeaderButton />
+               </header>
+               <TranscriptCenteredMinWidth />
+-              <div data-scroll-overlay="">
++              <div data-scroll-overlay-bounds="">
+                 <ThreadContextCard />
+               </div>
+             </ThreadContextCardProvider>
+@@ -631,7 +631,7 @@ describe("useThreadContextKind", () => {
+         projectId="proj_1"
+         environment={null}
+       >
+-        <div data-scroll-overlay="">
++        <div data-scroll-overlay-bounds="">
+           <ThreadContextCard />
+         </div>
+         {children}
+diff --git a/apps/app/src/components/plugin/PluginThreadContextCard.tsx b/apps/app/src/components/plugin/PluginThreadContextCard.tsx
+index 3ccd84e..e69ebe6 100644
+--- a/apps/app/src/components/plugin/PluginThreadContextCard.tsx
++++ b/apps/app/src/components/plugin/PluginThreadContextCard.tsx
+@@ -352,13 +352,17 @@ export function ThreadContextCard() {
+   const setLayout = state?.setLayout;
+ 
+   useLayoutEffect(() => {
+-    const overlay = probeRef.current?.closest<HTMLElement>(
+-      "[data-scroll-overlay]",
++    const overlayBounds = probeRef.current?.closest<HTMLElement>(
++      "[data-scroll-overlay-bounds]",
+     );
+-    if (!overlay || !setLayout) return;
+-    const measure = () => resolveThreadContextCardLayout(overlay.clientWidth);
++    if (!overlayBounds || !setLayout) return;
++    const measure = () =>
++      resolveThreadContextCardLayout(overlayBounds.clientWidth);
+     setLayout(measure());
+-    return observeSharedResize(overlay, { read: measure, write: setLayout });
++    return observeSharedResize(overlayBounds, {
++      read: measure,
++      write: setLayout,
++    });
+   }, [setLayout]);
+ 
+   if (state === null) return null;
+diff --git a/apps/app/src/components/plugin/PluginThreadRail.test.tsx b/apps/app/src/components/plugin/PluginThreadRail.test.tsx
+index 88756b6..6ab9007 100644
+--- a/apps/app/src/components/plugin/PluginThreadRail.test.tsx
++++ b/apps/app/src/components/plugin/PluginThreadRail.test.tsx
+@@ -242,7 +242,7 @@ function renderRail({
+                       value: hostWidth,
+                     });
+                   }}
+-                  data-scroll-overlay=""
++                  data-scroll-overlay-bounds=""
+                 >
+                   {children}
+                 </div>
+@@ -388,6 +388,24 @@ describe("bb's thread outline in the rail", () => {
+     expect(outline.calls.some((call) => call.enabled)).toBe(false);
+   });
+ 
++  it("sizes the rail by its content, because the overlay around it has no width", () => {
++    renderRail();
++    const rail = document.querySelector<HTMLElement>("[data-thread-rail]");
++    expect(rail?.classList.contains("w-max")).toBe(true);
++  });
++
++  it.each([
++    [919, true],
++    [920, false],
++  ])(
++    "leaves the overlay's side insets out of a %ipx pane's width",
++    (hostWidth, hidden) => {
++      renderRail({ hostWidth });
++      const rail = document.querySelector<HTMLElement>("[data-thread-rail]");
++      expect(rail?.classList.contains("hidden")).toBe(hidden);
++    },
++  );
++
+   it("reads agent replies only once the Agent tab is chosen", async () => {
+     const queryClient = createQueryClientTestHarness().queryClient;
+     queryClient.setQueryData(
+diff --git a/apps/app/src/components/plugin/PluginThreadRail.tsx b/apps/app/src/components/plugin/PluginThreadRail.tsx
+index 9ddb87e..ed00055 100644
+--- a/apps/app/src/components/plugin/PluginThreadRail.tsx
++++ b/apps/app/src/components/plugin/PluginThreadRail.tsx
+@@ -20,6 +20,8 @@ import {
+   type PluginThreadRailSlot,
+ } from "@/lib/plugin-slots";
+ 
++const SCROLL_OVERLAY_INSET_PX = 12;
++
+ export const THREAD_RAIL_MIN_VISIBLE_WIDTH_PX = 56 * 16;
+ 
+ const [BUILT_IN_THREAD_RAIL_OUTLINE] = collectCoreContributionSlots(
+@@ -30,24 +32,20 @@ if (BUILT_IN_THREAD_RAIL_OUTLINE === undefined) {
+   throw new Error("core-contributions/thread-outline registers no outline");
+ }
+ 
+-function contentInlineSize(element: HTMLElement): number {
+-  const style = window.getComputedStyle(element);
++function readRailVisible(overlayBounds: HTMLElement): boolean {
+   return (
+-    element.clientWidth -
+-    (Number.parseFloat(style.paddingLeft) || 0) -
+-    (Number.parseFloat(style.paddingRight) || 0)
++    overlayBounds.clientWidth - 2 * SCROLL_OVERLAY_INSET_PX >=
++    THREAD_RAIL_MIN_VISIBLE_WIDTH_PX
+   );
+ }
+ 
+-function readRailVisible(host: HTMLElement): boolean {
+-  return contentInlineSize(host) >= THREAD_RAIL_MIN_VISIBLE_WIDTH_PX;
+-}
+-
+ function useThreadRailVisible(rootElement: HTMLElement | null): boolean {
+-  const host =
+-    rootElement?.closest<HTMLElement>("[data-scroll-overlay]") ?? null;
+-  const visible = useMeasuredValue(host, readRailVisible, false);
+-  return typeof ResizeObserver === "undefined" || (host !== null && visible);
++  const overlayBounds =
++    rootElement?.closest<HTMLElement>("[data-scroll-overlay-bounds]") ?? null;
++  const visible = useMeasuredValue(overlayBounds, readRailVisible, false);
++  return (
++    typeof ResizeObserver === "undefined" || (overlayBounds !== null && visible)
++  );
+ }
+ 
+ function sortRailItems(
+@@ -150,7 +148,7 @@ export function PluginThreadRail({
+       ref={setRootElement}
+       data-thread-rail=""
+       className={cn(
+-        "pointer-events-auto my-auto flex flex-col items-end gap-2",
++        "pointer-events-auto my-auto flex w-max max-w-[calc(100cqw-1.5rem)] flex-col items-end gap-2",
+         !visible && "hidden",
+       )}
+       inert={!visible}
+diff --git a/apps/app/src/components/promptbox/banner/ThreadPromptContextBanner.segments.test.tsx b/apps/app/src/components/promptbox/banner/ThreadPromptContextBanner.segments.test.tsx
+index 84fab01..444ca37 100644
+--- a/apps/app/src/components/promptbox/banner/ThreadPromptContextBanner.segments.test.tsx
++++ b/apps/app/src/components/promptbox/banner/ThreadPromptContextBanner.segments.test.tsx
+@@ -202,7 +202,7 @@ function BannerTree({
+             projectId="proj_1"
+             environment={{ id: "env_1" }}
+           >
+-            <div data-scroll-overlay="">
++            <div data-scroll-overlay-bounds="">
+               <ThreadContextCard />
+             </div>
+             <ThreadPromptContextBanner
+diff --git a/apps/app/src/components/ui/bottom-anchored-scroll-body.test.tsx b/apps/app/src/components/ui/bottom-anchored-scroll-body.test.tsx
+index d29498e..bcba86c 100644
+--- a/apps/app/src/components/ui/bottom-anchored-scroll-body.test.tsx
++++ b/apps/app/src/components/ui/bottom-anchored-scroll-body.test.tsx
+@@ -471,3 +471,25 @@ describe("BottomAnchoredScrollBody", () => {
+     expect(topOf(key) + 40).toBe(bottomBefore);
+   });
+ });
++
++describe("BottomAnchoredScrollBody overlay", () => {
++  it("gives the overlay no width, so it never lies between the pointer and the timeline", () => {
++    const view = render(
++      <BottomAnchoredScrollBody
++        footer={null}
++        maxWidthClassName="max-w-3xl"
++        scrollOverlay={<button type="button">Card</button>}
++      >
++        <p>Reply</p>
++      </BottomAnchoredScrollBody>,
++    );
++    const overlay = view.container.querySelector("[data-scroll-overlay]");
++    const bounds = view.container.querySelector("[data-scroll-overlay-bounds]");
++    expect(overlay?.contains(view.getByRole("button"))).toBe(true);
++    expect(overlay?.parentElement).toBe(bounds);
++    expect(overlay?.classList.contains("w-0")).toBe(true);
++    expect(overlay?.className).not.toMatch(
++      /(?:^|\s)(?:min-w|px|ps|pe|pl|pr|p)-[^0]/u,
++    );
++  });
++});
+diff --git a/apps/app/src/components/ui/bottom-anchored-scroll-body.tsx b/apps/app/src/components/ui/bottom-anchored-scroll-body.tsx
+index 7555ea9..a5f7924 100644
+--- a/apps/app/src/components/ui/bottom-anchored-scroll-body.tsx
++++ b/apps/app/src/components/ui/bottom-anchored-scroll-body.tsx
+@@ -360,7 +360,10 @@ export function BottomAnchoredScrollBody({
+   return (
+     <BottomAnchorContext.Provider value={bottomAnchorContextValue}>
+       <TimelineScrollRestoreContext.Provider value={initialRestore}>
+-        <div className="relative grid min-h-0 flex-1 grid-rows-[minmax(auto,1fr)] overflow-hidden">
++        <div
++          data-scroll-overlay-bounds={scrollOverlay ? "" : undefined}
++          className="relative grid min-h-0 flex-1 grid-rows-[minmax(auto,1fr)] overflow-hidden"
++        >
+           <TitleBarScrollFade tone="background" />
+           <div
+             ref={scrollAreaRef}
+@@ -412,7 +415,7 @@ export function BottomAnchoredScrollBody({
+           {scrollOverlay ? (
+             <div
+               data-scroll-overlay=""
+-              className="pointer-events-none z-30 col-start-1 row-start-1 flex min-h-0 min-w-0 flex-col items-end px-3 py-3"
++              className="pointer-events-none z-30 col-start-1 row-start-1 me-3 flex min-h-0 w-0 flex-col items-end justify-self-end py-3"
+             >
+               {scrollOverlay}
+             </div>
+diff --git a/apps/app/src/views/thread-detail/SplitThreadArea.tsx b/apps/app/src/views/thread-detail/SplitThreadArea.tsx
+index 50f9cb0..79d6266 100644
+--- a/apps/app/src/views/thread-detail/SplitThreadArea.tsx
++++ b/apps/app/src/views/thread-detail/SplitThreadArea.tsx
+@@ -997,7 +997,7 @@ function SplitTree(props: SplitTreeProps) {
+           aria-hidden
+           data-pane-focus-scrim=""
+           className={cn(
+-            "pointer-events-none absolute inset-0 z-20 transition-colors",
++            "pointer-events-none absolute inset-0 z-20 will-change-[opacity] transition-colors",
+             isSidebarFramed &&
+               (isMaximized || isTopRow) &&
+               "top-[calc(var(--bb-window-frame-top)_+_1px)]",
+diff --git a/apps/app/src/views/thread-detail/ThreadScreen.tsx b/apps/app/src/views/thread-detail/ThreadScreen.tsx
+index 4633b6d..8cd0ab4 100644
+--- a/apps/app/src/views/thread-detail/ThreadScreen.tsx
++++ b/apps/app/src/views/thread-detail/ThreadScreen.tsx
+@@ -770,7 +770,7 @@ export function ThreadScreen({
+               scrollAnchorThreadId={thread.id}
+               scrollContentCenteredMinWidthPx={transcriptCenteredMinWidth}
+               shellClassName="!mx-0 !mt-0 md:!mx-0 md:!mt-0"
+-              scrollAreaClassName="scroll-pt-4"
++              scrollAreaClassName="bg-background scroll-pt-4"
+               contentClassName="gap-2 pt-4"
+               footerClassName="chat-prompt-box"
+               footer={composerFooter}
+diff --git a/docs/api_to_audit.md b/docs/api_to_audit.md
+index 04c661e..da3570e 100644
+--- a/docs/api_to_audit.md
++++ b/docs/api_to_audit.md
+@@ -4738,8 +4738,9 @@ itself, keeps the body mounted but `hidden` while folded so `:has` can still
+ hide an empty section, and renders an `experimental_InfoSection` inside it as
+ its children only. `ThreadContextCard` sits in
+ `ThreadScreen`'s scroll overlay, sibling to the scroll viewport, and measures
+-the overlay (`resolveThreadContextCardLayout`): `card` when the card's 312px
+-fits beside the 760px transcript column, `banner` otherwise. While
++the element around both (`data-scroll-overlay-bounds`, because the overlay
++itself has no width; `resolveThreadContextCardLayout`): `card` when the card's
++312px fits beside the 760px transcript column, `banner` otherwise. While
+ `threadContextCard.pinned` (a synced UI preference, default true) is on,
+ `card` shows the card in the pane; the transcript stays centered in panes
+ 1384px and wider and slides toward the start below that
+@@ -4915,7 +4916,7 @@ Docs: `frontend-thread-header-row.md`.
+ Requires SDK 0.6.196.
+ 
+ - **Surface:** `PluginAppSlots.experimental_threadRail(registration)` with `ExperimentalThreadRailRegistration` (`{ id, order?, component }`) and `ExperimentalThreadRailProps` (the header row's `{ threadId, projectId, environment }` plus `visible`); `PluginAppSlots.experimental_threadRailOutline(registration)` with `ExperimentalThreadRailOutlineRegistration` (`{ id, component }`) and `ExperimentalThreadRailOutlineProps` (an alias of the rail props). The pair mirrors `experimental_threadHeaderRow` (additive) and `experimental_threadHeaderTitle` (exclusive).
+-- **Behavior:** `PluginThreadRail` (`apps/app/src/components/plugin/PluginThreadRail.tsx`) renders a column at the right edge of the conversation, in the scroll overlay of thread pages and split panes (not panel or transcript presentations). At the top it renders one outline, chosen by the shared exclusive-slot rule from the synced `threadRail.outlineProvider` pick: a plugin key, `__builtin__` for bb's outline, or Automatic (the first outline from a plugin the user installed by plugin id, then bb's own bundled or official-marketplace ones, then bb's). "Thread outline" under Settings > Appearance > Interface sets it, as does `bb settings ui set threadRail.outlineProvider`. Below the outline, rail items stack by `order` (unset last, then registration order). Each mounts in its own `PluginSlotMount`; a crashing rail item disappears for that thread, and a crashing plugin outline is replaced by bb's for that thread. While the pane's content box is under 56rem, the whole rail stays mounted but hidden and inert, and every component receives `visible: false`, so it can pause reads. `visible` is a prop rather than a hook because the sibling slot props already carry host layout state that way (`isCompactViewport` on sidebar navigation, sidebar header, thread list and browser toolbar props); `experimental_useTabVisible` is a hook only because one tab component serves several prop shapes.
++- **Behavior:** `PluginThreadRail` (`apps/app/src/components/plugin/PluginThreadRail.tsx`) renders a column at the right edge of the conversation, in the scroll overlay of thread pages and split panes (not panel or transcript presentations). At the top it renders one outline, chosen by the shared exclusive-slot rule from the synced `threadRail.outlineProvider` pick: a plugin key, `__builtin__` for bb's outline, or Automatic (the first outline from a plugin the user installed by plugin id, then bb's own bundled or official-marketplace ones, then bb's). "Thread outline" under Settings > Appearance > Interface sets it, as does `bb settings ui set threadRail.outlineProvider`. Below the outline, rail items stack by `order` (unset last, then registration order). Each mounts in its own `PluginSlotMount`; a crashing rail item disappears for that thread, and a crashing plugin outline is replaced by bb's for that thread. While the pane, less 12px on each side, is under 896px, the whole rail stays mounted but hidden and inert, and every component receives `visible: false`, so it can pause reads. `visible` is a prop rather than a hook because the sibling slot props already carry host layout state that way (`isCompactViewport` on sidebar navigation, sidebar header, thread list and browser toolbar props); `experimental_useTabVisible` is a hook only because one tab component serves several prop shapes.
+ - **Core callers:** bb's thread outline (`apps/app/src/core-contributions/thread-outline.tsx`) registers through `experimental_threadRailOutline` with `definePluginApp`, imports only public SDK members and registry items (`bb/core-contribution-imports`), and is collected once as the builtin (`BUILT_IN_THREAD_RAIL_OUTLINE` in `PluginThreadRail.tsx`, so only the thread view loads it) rather than as a claimant, so `__builtin__` renders it through the plugin shape. `ThreadScreen` mounts `PluginThreadRail` where it used to mount `ThreadTableOfContents`. bb registers no rail item. Tests: `PluginThreadRail.test.tsx` (bb's outline through the public hooks, narrow-pane hiding with `visible: false`, Agent replies read only on that tab, an archived sender's title, the active prompt from the viewport, the twenty-tick cap, a plugin outline under Automatic with items below, `__builtin__`, crash fallback), `pinned-replacement-surfaces.test.tsx` and `exclusive-pick-first-paint.test.ts` (the pick in the shared exclusive-slot tables), `plugin-app-thread-rail.test.ts` (registration).
+ - **Plugin callers:** none in-repo. Community outline plugins (threadline, which hides `[data-thread-toc]` to replace bb's outline) can register an outline; minimap-like strips can register rail items.
+ - **Stabilization:** decide whether the rail needs a placement other than right of the conversation (sticky-prompt and pinned-turns draw over the top of the transcript, with no core caller yet), whether rail items need groups, and whether the outline pick needs an off value. Then rename project-wide and remove this entry.
