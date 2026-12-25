@@ -23,8 +23,8 @@ The add-on image installs the latest release of this repository at build time.
 
 ## What the patches change
 
-Everything is opt-in by `BB_TRUST_INGRESS_PATH=1`. Without the flag, or without the
-header, the build behaves exactly like upstream.
+Everything except the scrolling fix is opt-in by `BB_TRUST_INGRESS_PATH=1`. Without the
+flag, or without the header, the rest of the build behaves exactly like upstream.
 
 - **Server:** reads the `X-Ingress-Path` header the HA Supervisor sends (validated:
   plain path segments, no `.`/`..`, at most 1024 characters), injects it as
@@ -37,6 +37,8 @@ header, the build behaves exactly like upstream.
 - **HA panel bridge:** speaks HA's app-panel protocol (`home-assistant/properties`,
   `home-assistant/navigate`), so HA's address bar follows bb, a reload returns to the
   same thread, and copied thread links open inside HA.
+- **Timeline scrolling** (always on): when Chromium stops scrolling a wide thread with the
+  wheel or trackpad, the app scrolls it instead. Works around upstream issue 3979.
 
 ## Releases
 
