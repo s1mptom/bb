@@ -1,0 +1,498 @@
+From e574ed7f6f18a1f572cff2035d21e80a0e4deaf6 Mon Sep 17 00:00:00 2001
+From: s1mptom <zikomar@gmail.com>
+Date: Fri, 25 Dec 2026 18:11:46 +0000
+Subject: [PATCH] app: scroll the timeline when the browser ignores the wheel
+
+In a wide thread (right panel closed) Chromium can stop scrolling the
+timeline natively: wheel events still reach the scroller, nothing cancels
+them, and scrollTop never moves, while scrollBy keeps working. Upstream
+tracks this as issue 3979; the trigger inside Chromium is unknown.
+
+connectStalledWheelScroll watches for wheel input that moves nothing for
+120 ms and three frames, then scrolls by the same distance itself. It steps
+back as soon as the browser scrolls again. Zoom, sideways and cancelled
+wheels, nested scrollers and the ends of the range are left alone. Once
+stalled, only movement the position keeper did not write counts as native,
+so its own corrections do not interrupt the gesture.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../ui/bottom-anchored-scroll-body.tsx        |  11 +
+ .../components/ui/scroll-position-keeper.ts   |  15 ++
+ .../ui/stalled-wheel-scroll.test.ts           | 248 ++++++++++++++++++
+ .../src/components/ui/stalled-wheel-scroll.ts | 156 +++++++++++
+ 4 files changed, 430 insertions(+)
+ create mode 100644 apps/app/src/components/ui/stalled-wheel-scroll.test.ts
+ create mode 100644 apps/app/src/components/ui/stalled-wheel-scroll.ts
+
+diff --git a/apps/app/src/components/ui/bottom-anchored-scroll-body.tsx b/apps/app/src/components/ui/bottom-anchored-scroll-body.tsx
+index 7555ea9..d8423a2 100644
+--- a/apps/app/src/components/ui/bottom-anchored-scroll-body.tsx
++++ b/apps/app/src/components/ui/bottom-anchored-scroll-body.tsx
+@@ -22,6 +22,7 @@ import {
+   ScrollPositionKeeper,
+   getDirectTimelineRows,
+ } from "./scroll-position-keeper.js";
++import { connectStalledWheelScroll } from "./stalled-wheel-scroll.js";
+ import { TitleBarScrollFade } from "./title-bar-scroll-fade.js";
+ 
+ export interface BottomAnchorContextValue {
+@@ -252,6 +253,16 @@ export function BottomAnchoredScrollBody({
+     };
+   }, [positionKeeper, scrollAreaRef, writeScrollAnchor]);
+ 
++  useEffect(() => {
++    const scrollArea = scrollAreaRef.current;
++    if (!scrollArea) return;
++    return connectStalledWheelScroll({
++      scrollElement: scrollArea,
++      unexplainedScroll: () => positionKeeper.unexplainedScroll(),
++      scrollBy: (delta) => positionKeeper.scrollByWheel(delta),
++    });
++  }, [positionKeeper, scrollAreaRef]);
++
+   useEffect(() => {
+     const scrollArea = scrollAreaRef.current;
+     if (!scrollArea) return;
+diff --git a/apps/app/src/components/ui/scroll-position-keeper.ts b/apps/app/src/components/ui/scroll-position-keeper.ts
+index da957b0..2ea1e7f 100644
+--- a/apps/app/src/components/ui/scroll-position-keeper.ts
++++ b/apps/app/src/components/ui/scroll-position-keeper.ts
+@@ -416,6 +416,21 @@ export class ScrollPositionKeeper {
+     this.notifyLists();
+   }
+ 
++  unexplainedScroll(): number {
++    const scrollElement = this.options.getScrollElement();
++    return scrollElement === null || this.ownScrollTop === null
++      ? 0
++      : scrollElement.scrollTop - this.ownScrollTop;
++  }
++
++  scrollByWheel(delta: number): void {
++    const scrollElement = this.options.getScrollElement();
++    if (scrollElement === null) return;
++    this.extendInput(WHEEL_SESSION_MS);
++    scrollElement.scrollTop += delta;
++    this.handleScroll();
++  }
++
+   scrollTo(top: number, behavior: ScrollBehavior): void {
+     const scrollElement = this.options.getScrollElement();
+     if (scrollElement === null) return;
+diff --git a/apps/app/src/components/ui/stalled-wheel-scroll.test.ts b/apps/app/src/components/ui/stalled-wheel-scroll.test.ts
+new file mode 100644
+index 0000000..93324ad
+--- /dev/null
++++ b/apps/app/src/components/ui/stalled-wheel-scroll.test.ts
+@@ -0,0 +1,248 @@
++// @vitest-environment jsdom
++
++import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
++import { installFakeFlowLayout, setFakeHeight } from "@/test/fake-flow-layout";
++import { ScrollPositionKeeper } from "./scroll-position-keeper";
++import { connectStalledWheelScroll } from "./stalled-wheel-scroll";
++
++const VIEWPORT_HEIGHT = 500;
++const FRAME_MS = 16;
++
++let cleanup: (() => void) | null = null;
++
++beforeEach(() => {
++  vi.useFakeTimers({
++    toFake: [
++      "setTimeout",
++      "clearTimeout",
++      "requestAnimationFrame",
++      "cancelAnimationFrame",
++      "performance",
++    ],
++  });
++});
++
++afterEach(() => {
++  cleanup?.();
++  cleanup = null;
++  vi.useRealTimers();
++  vi.restoreAllMocks();
++  document.body.replaceChildren();
++});
++
++function createTimeline() {
++  const scrollElement = document.createElement("div");
++  const content = document.createElement("div");
++  const addRow = (id: string, height: number, first = false) => {
++    const row = document.createElement("div");
++    row.setAttribute("data-timeline-row-id", id);
++    setFakeHeight(row, height);
++    if (first) content.prepend(row);
++    else content.append(row);
++    return row;
++  };
++  const rows = Array.from({ length: 20 }, (_, index) =>
++    addRow(`row-${index}`, 200),
++  );
++  scrollElement.append(content);
++  document.body.append(scrollElement);
++  const layout = installFakeFlowLayout({
++    scrollElement,
++    viewportHeight: VIEWPORT_HEIGHT,
++  });
++  const keeper = new ScrollPositionKeeper({
++    bottomThresholdPx: 4,
++    deferWritesWhileScrolling: false,
++    getContentElement: () => content,
++    getFloorElement: () => null,
++    getFooterElement: () => null,
++    getScrollElement: () => scrollElement,
++    getTopLevelRows: () =>
++      content.querySelectorAll<HTMLElement>(":scope > [data-timeline-row-id]"),
++    initiallyAttached: true,
++  });
++  const disconnectKeeper = keeper.connect(scrollElement);
++  const scrollBy = vi.fn((delta: number) => keeper.scrollByWheel(delta));
++  const disconnect = connectStalledWheelScroll({
++    scrollElement,
++    unexplainedScroll: () => keeper.unexplainedScroll(),
++    scrollBy,
++  });
++  cleanup = () => {
++    disconnect();
++    disconnectKeeper();
++    layout.restore();
++  };
++
++  const wheel = (init: WheelEventInit, target: Element = scrollElement) => {
++    const event = new WheelEvent("wheel", {
++      bubbles: true,
++      cancelable: true,
++      composed: true,
++      ...init,
++    });
++    target.dispatchEvent(event);
++    return event;
++  };
++  const frames = (count: number) => vi.advanceTimersByTime(count * FRAME_MS);
++  return {
++    addRow,
++    disconnect,
++    frames,
++    keeper,
++    layout,
++    rows,
++    scrollBy,
++    scrollElement,
++    wheel,
++    nativeWheel(deltaY: number) {
++      wheel({ deltaY });
++      layout.bounceTo(layout.scrollTop + deltaY);
++      scrollElement.dispatchEvent(new Event("scroll"));
++      frames(1);
++    },
++  };
++}
++
++describe("connectStalledWheelScroll", () => {
++  it("scrolls by a wheel notch the browser ignored, and leaves the end", () => {
++    const timeline = createTimeline();
++    const end = timeline.layout.maxScrollTop();
++
++    timeline.wheel({ deltaY: -100 });
++    timeline.frames(12);
++    timeline.scrollElement.dispatchEvent(new Event("scroll"));
++    timeline.frames(60);
++
++    expect(timeline.layout.scrollTop).toBe(end - 100);
++    expect(timeline.keeper.isAttached()).toBe(false);
++  });
++
++  it("follows a trackpad gesture frame by frame once the stall is known, without losing distance", () => {
++    const timeline = createTimeline();
++    const end = timeline.layout.maxScrollTop();
++    for (let index = 0; index < 20; index += 1) {
++      timeline.wheel({ deltaY: -10 });
++      timeline.frames(1);
++    }
++    timeline.frames(2);
++    expect(timeline.layout.scrollTop).toBe(end - 200);
++
++    timeline.wheel({ deltaY: -10 });
++    timeline.frames(1);
++    expect(timeline.layout.scrollTop).toBe(end - 210);
++
++    timeline.wheel({ deltaY: 30 });
++    timeline.frames(1);
++    expect(timeline.layout.scrollTop).toBe(end - 180);
++  });
++
++  it("never scrolls while the browser does", () => {
++    const timeline = createTimeline();
++    for (let index = 0; index < 30; index += 1) timeline.nativeWheel(-20);
++    timeline.frames(60);
++    timeline.nativeWheel(-100);
++    timeline.frames(60);
++
++    expect(timeline.scrollBy).not.toHaveBeenCalled();
++  });
++
++  it("does not repeat a scroll that reached the page before its wheel event", () => {
++    const timeline = createTimeline();
++    timeline.layout.bounceTo(timeline.layout.scrollTop - 100);
++    timeline.wheel({ deltaY: -100 });
++    timeline.scrollElement.dispatchEvent(new Event("scroll"));
++    timeline.frames(60);
++
++    timeline.layout.bounceTo(timeline.layout.scrollTop - 100);
++    timeline.scrollElement.dispatchEvent(new Event("scroll"));
++    timeline.frames(2);
++    timeline.wheel({ deltaY: -100 });
++    timeline.frames(60);
++
++    expect(timeline.scrollBy).not.toHaveBeenCalled();
++  });
++
++  it("takes over when native scrolling stops partway, and hands back when it returns", () => {
++    const timeline = createTimeline();
++    for (let index = 0; index < 5; index += 1) timeline.nativeWheel(-20);
++    timeline.frames(30);
++    timeline.wheel({ deltaY: -50 });
++    timeline.frames(12);
++    expect(timeline.scrollBy).toHaveBeenCalledTimes(1);
++
++    timeline.frames(30);
++    timeline.scrollBy.mockClear();
++    for (let index = 0; index < 20; index += 1) timeline.nativeWheel(-20);
++    timeline.frames(60);
++    expect(timeline.scrollBy).not.toHaveBeenCalled();
++  });
++
++  it("keeps scrolling smoothly while the timeline corrects its own position", () => {
++    const timeline = createTimeline();
++    timeline.wheel({ deltaY: -600 });
++    timeline.frames(12);
++    timeline.scrollBy.mockClear();
++
++    for (let index = 0; index < 10; index += 1) {
++      const row = timeline.rows[0];
++      if (row === undefined) throw new Error("No row");
++      setFakeHeight(row, 190 - index * 10);
++      timeline.keeper.reconcile();
++      timeline.scrollElement.dispatchEvent(new Event("scroll"));
++      timeline.wheel({ deltaY: -10 });
++      timeline.frames(1);
++    }
++    expect(timeline.scrollBy).toHaveBeenCalledTimes(10);
++  });
++
++  it("scrolls up while a streaming answer keeps the end pinned", () => {
++    const timeline = createTimeline();
++    for (let index = 0; index < 12; index += 1) {
++      timeline.wheel({ deltaY: -20 });
++      timeline.addRow(`new-${index}`, 30);
++      timeline.keeper.reconcile();
++      timeline.scrollElement.dispatchEvent(new Event("scroll"));
++      timeline.frames(1);
++    }
++    expect(timeline.scrollBy).toHaveBeenCalled();
++    expect(timeline.keeper.isAttached()).toBe(false);
++  });
++
++  it("leaves zoom, sideways, cancelled and end-of-range wheels alone", () => {
++    const timeline = createTimeline();
++    timeline.wheel({ deltaY: -100, ctrlKey: true });
++    timeline.frames(20);
++    timeline.wheel({ deltaX: -100, deltaY: -20 });
++    timeline.frames(20);
++    timeline.wheel({ deltaY: 100 });
++    timeline.frames(20);
++    timeline.wheel({ deltaY: -100 }).preventDefault();
++    timeline.frames(20);
++
++    expect(timeline.scrollBy).not.toHaveBeenCalled();
++  });
++
++  it("leaves wheels over a nested scroller to that scroller", () => {
++    const timeline = createTimeline();
++    const nested = document.createElement("div");
++    nested.style.overflowY = "auto";
++    Object.defineProperty(nested, "scrollHeight", { value: 400 });
++    Object.defineProperty(nested, "clientHeight", { value: 100 });
++    const line = document.createElement("span");
++    nested.append(line);
++    timeline.rows[19]?.append(nested);
++
++    timeline.wheel({ deltaY: -100 }, line);
++    timeline.frames(20);
++    expect(timeline.scrollBy).not.toHaveBeenCalled();
++  });
++
++  it("stops after disconnecting", () => {
++    const timeline = createTimeline();
++    timeline.wheel({ deltaY: -100 });
++    timeline.disconnect();
++    timeline.frames(20);
++    expect(timeline.scrollBy).not.toHaveBeenCalled();
++  });
++});
+diff --git a/apps/app/src/components/ui/stalled-wheel-scroll.ts b/apps/app/src/components/ui/stalled-wheel-scroll.ts
+new file mode 100644
+index 0000000..a5d186e
+--- /dev/null
++++ b/apps/app/src/components/ui/stalled-wheel-scroll.ts
+@@ -0,0 +1,156 @@
++const STALL_MS = 120;
++const STALL_FRAMES = 3;
++const NATIVE_SCROLL_TRUST_MS = 300;
++const MIN_MOVE_PX = 0.5;
++const LINE_DELTA_PX = 16;
++const SCROLL_LISTENER = { capture: true, passive: true } as const;
++
++interface PendingWheel {
++  event: WheelEvent;
++  delta: number;
++}
++
++interface StalledWheelScrollOptions {
++  scrollElement: HTMLElement;
++  unexplainedScroll: () => number;
++  scrollBy: (delta: number) => void;
++}
++
++function wheelDeltaPx(event: WheelEvent, pageHeight: number): number {
++  switch (event.deltaMode) {
++    case WheelEvent.DOM_DELTA_LINE:
++      return event.deltaY * LINE_DELTA_PX;
++    case WheelEvent.DOM_DELTA_PAGE:
++      return event.deltaY * pageHeight;
++    default:
++      return event.deltaY;
++  }
++}
++
++function hasRoom(scrollElement: HTMLElement, direction: number): boolean {
++  const { clientHeight, scrollHeight, scrollTop } = scrollElement;
++  return direction < 0
++    ? scrollTop >= 1
++    : scrollHeight - clientHeight - scrollTop >= 1;
++}
++
++function startsInNestedScroller(
++  event: WheelEvent,
++  scrollElement: HTMLElement,
++): boolean {
++  for (const target of event.composedPath()) {
++    if (target === scrollElement) return false;
++    if (
++      target instanceof HTMLElement &&
++      target.scrollHeight > target.clientHeight + 1
++    ) {
++      const { overflowY } = window.getComputedStyle(target);
++      if (overflowY === "auto" || overflowY === "scroll") return true;
++    }
++  }
++  return false;
++}
++
++export function connectStalledWheelScroll({
++  scrollElement,
++  unexplainedScroll,
++  scrollBy,
++}: StalledWheelScrollOptions): () => void {
++  let lastScrollTop = scrollElement.scrollTop;
++  let direction = 0;
++  let nativeScrollAt = Number.NEGATIVE_INFINITY;
++  let stalled = false;
++  let pending: PendingWheel[] = [];
++  let pendingSince = 0;
++  let pendingFrames = 0;
++  let frame: number | null = null;
++
++  const observeNativeScroll = () => {
++    const scrollTop = scrollElement.scrollTop;
++    const moved = stalled ? unexplainedScroll() : scrollTop - lastScrollTop;
++    lastScrollTop = scrollTop;
++    if (Math.abs(moved) < MIN_MOVE_PX || Math.sign(moved) !== direction) return;
++    nativeScrollAt = window.performance.now();
++    stalled = false;
++    pending = [];
++  };
++
++  const scheduleFrame = () => {
++    if (frame === null) frame = window.requestAnimationFrame(onFrame);
++  };
++
++  const onFrame = () => {
++    frame = null;
++    observeNativeScroll();
++    if (pending.length === 0) return;
++    pendingFrames += 1;
++    if (
++      !stalled &&
++      (pendingFrames < STALL_FRAMES ||
++        window.performance.now() - pendingSince < STALL_MS)
++    ) {
++      scheduleFrame();
++      return;
++    }
++    const delta = pending.reduce(
++      (total, wheel) =>
++        wheel.event.defaultPrevented ? total : total + wheel.delta,
++      0,
++    );
++    pending = [];
++    if (delta === 0 || !hasRoom(scrollElement, direction)) return;
++    stalled = true;
++    scrollBy(delta);
++    lastScrollTop = scrollElement.scrollTop;
++  };
++
++  const onWheel = (event: WheelEvent) => {
++    if (
++      event.ctrlKey ||
++      event.deltaY === 0 ||
++      Math.abs(event.deltaX) > Math.abs(event.deltaY)
++    ) {
++      return;
++    }
++    const nextDirection = Math.sign(event.deltaY);
++    if (nextDirection !== direction) {
++      direction = nextDirection;
++      pending = [];
++    }
++    observeNativeScroll();
++    const now = window.performance.now();
++    if (
++      now - nativeScrollAt < NATIVE_SCROLL_TRUST_MS ||
++      !hasRoom(scrollElement, direction) ||
++      startsInNestedScroller(event, scrollElement)
++    ) {
++      pending = [];
++      return;
++    }
++    if (pending.length === 0) {
++      pendingSince = now;
++      pendingFrames = 0;
++    }
++    pending.push({
++      event,
++      delta: wheelDeltaPx(event, scrollElement.clientHeight),
++    });
++    scheduleFrame();
++  };
++
++  scrollElement.addEventListener(
++    "scroll",
++    observeNativeScroll,
++    SCROLL_LISTENER,
++  );
++  scrollElement.addEventListener("wheel", onWheel, { passive: true });
++  return () => {
++    scrollElement.removeEventListener(
++      "scroll",
++      observeNativeScroll,
++      SCROLL_LISTENER,
++    );
++    scrollElement.removeEventListener("wheel", onWheel);
++    if (frame !== null) window.cancelAnimationFrame(frame);
++  };
++}
