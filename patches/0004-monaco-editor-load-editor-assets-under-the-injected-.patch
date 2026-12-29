@@ -1,7 +1,7 @@
-From a49d217fe6b9be76683d710623b094b7e4aeeb3a Mon Sep 17 00:00:00 2001
+From abb8deb530abd8d3196c72f876e9ba14238c5c92 Mon Sep 17 00:00:00 2001
 From: s1mptom <1877789+s1mptom@users.noreply.github.com>
 Date: Wed, 2 Dec 2026 00:41:35 +0000
-Subject: [PATCH 4/4] monaco-editor: load editor assets under the injected base
+Subject: [PATCH 4/6] monaco-editor: load editor assets under the injected base
  path
 
 ---
@@ -14,7 +14,7 @@ Subject: [PATCH 4/4] monaco-editor: load editor assets under the injected base
 
 diff --git a/plugins/monaco-editor/lib/asset-base-url.test.ts b/plugins/monaco-editor/lib/asset-base-url.test.ts
 new file mode 100644
-index 000000000..63af11236
+index 0000000..63af112
 --- /dev/null
 +++ b/plugins/monaco-editor/lib/asset-base-url.test.ts
 @@ -0,0 +1,32 @@
@@ -52,7 +52,7 @@ index 000000000..63af11236
 +});
 diff --git a/plugins/monaco-editor/lib/asset-base-url.ts b/plugins/monaco-editor/lib/asset-base-url.ts
 new file mode 100644
-index 000000000..6e22ef190
+index 0000000..6e22ef1
 --- /dev/null
 +++ b/plugins/monaco-editor/lib/asset-base-url.ts
 @@ -0,0 +1,17 @@
@@ -74,7 +74,7 @@ index 000000000..6e22ef190
 +  return `${base}${baseUrl}`;
 +}
 diff --git a/plugins/monaco-editor/lib/monaco-loader.ts b/plugins/monaco-editor/lib/monaco-loader.ts
-index 29f06e123..36d310cf4 100644
+index 29f06e1..36d310c 100644
 --- a/plugins/monaco-editor/lib/monaco-loader.ts
 +++ b/plugins/monaco-editor/lib/monaco-loader.ts
 @@ -1,9 +1,10 @@

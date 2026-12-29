@@ -1,7 +1,7 @@
-From e82c7d46e11986eb68dc54fbde1f451661071b34 Mon Sep 17 00:00:00 2001
+From fb79837497447122f0690c8546e0d25da459ca48 Mon Sep 17 00:00:00 2001
 From: s1mptom <1877789+s1mptom@users.noreply.github.com>
 Date: Wed, 2 Dec 2026 00:36:05 +0000
-Subject: [PATCH 2/4] app: derive every app URL from the injected base path
+Subject: [PATCH 2/6] app: derive every app URL from the injected base path
 
 basePath() reads window.__BB_BASE_PATH__ (empty unless the server
 injected an ingress prefix). The SDK and API base, WebSocket URLs, the
@@ -13,13 +13,22 @@ remaining same-origin root fetch, including bundled plugin frontends.
  .../src/components/plugin/ProviderIcon.tsx    |   3 +-
  .../plugin/base-path-logos.test.tsx           |  44 ++++++++
  .../plugin/management/plugin-ui.tsx           |   3 +-
+ .../sidebar/NavRailSettingsButton.tsx         |   7 +-
+ .../sidebar/SidebarNavigationModel.tsx        |   3 +-
+ .../components/ui/app-route-anchor.test.tsx   |  29 +++++
+ .../src/components/ui/app-route-anchor.tsx    |   3 +-
  apps/app/src/hooks/usePluginFrontendBoot.ts   |   9 +-
  apps/app/src/lib/api-server.ts                |   4 +-
  apps/app/src/lib/base-path.test.ts            | 103 ++++++++++++++++++
- apps/app/src/lib/base-path.ts                 |  84 ++++++++++++++
+ apps/app/src/lib/base-path.ts                 |  91 ++++++++++++++++
  apps/app/src/lib/dev-websocket-url.test.ts    |  14 ++-
  apps/app/src/lib/dev-websocket-url.ts         |   4 +-
+ .../src/lib/favicon-color-preference.test.ts  |  20 +++-
+ apps/app/src/lib/favicon-color-preference.ts  |  15 ++-
+ apps/app/src/lib/markdown-clipboard.ts        |   4 +-
  apps/app/src/lib/plugin-frontend.ts           |  25 ++++-
+ apps/app/src/lib/route-paths.test.ts          |  16 ++-
+ apps/app/src/lib/route-paths.ts               |   6 +-
  apps/app/src/lib/save-file.test.ts            |  17 +++
  apps/app/src/lib/save-file.ts                 |   3 +-
  apps/app/src/lib/sdk.ts                       |   4 +-
@@ -29,11 +38,14 @@ remaining same-origin root fetch, including bundled plugin frontends.
  .../ui/plugin-icon.base-path.test.tsx         |  38 +++++++
  .../src/components/ui/plugin-icon.tsx         |   5 +-
  packages/shared-ui/src/lib/base-path.ts       |  23 ++++
- plugins/docs/app.tsx                          |   5 +-
+ plugins/docs/app.test.tsx                     |  37 +++++++
+ plugins/docs/app.tsx                          |   7 +-
  plugins/inline-vis/app.tsx                    |   7 +-
+ plugins/mcp-gateway/app.test.tsx              |   9 ++
+ plugins/mcp-gateway/src/settings-text.ts      |   3 +
  .../tasks/views/activity/task-activity.tsx    |   5 +-
  plugins/tasks/views/detail/attachments.tsx    |   7 +-
- 24 files changed, 405 insertions(+), 36 deletions(-)
+ 36 files changed, 553 insertions(+), 49 deletions(-)
  create mode 100644 apps/app/src/components/plugin/base-path-logos.test.tsx
  create mode 100644 apps/app/src/lib/base-path.test.ts
  create mode 100644 apps/app/src/lib/base-path.ts
@@ -41,7 +53,7 @@ remaining same-origin root fetch, including bundled plugin frontends.
  create mode 100644 packages/shared-ui/src/lib/base-path.ts
 
 diff --git a/apps/app/index.html b/apps/app/index.html
-index bb37f894f..e07d132b9 100644
+index bb37f89..e07d132 100644
 --- a/apps/app/index.html
 +++ b/apps/app/index.html
 @@ -48,12 +48,16 @@
@@ -76,7 +88,7 @@ index bb37f894f..e07d132b9 100644
          // flash the wrong shade before the app boots; useTheme.ts owns the
          // meta tag afterwards. Mirrors the bb.theme preference resolution and
 diff --git a/apps/app/src/components/plugin/ProviderIcon.tsx b/apps/app/src/components/plugin/ProviderIcon.tsx
-index f5164523a..49ee0ae96 100644
+index f516452..49ee0ae 100644
 --- a/apps/app/src/components/plugin/ProviderIcon.tsx
 +++ b/apps/app/src/components/plugin/ProviderIcon.tsx
 @@ -8,6 +8,7 @@ import {
@@ -98,7 +110,7 @@ index f5164523a..49ee0ae96 100644
        <Icon
 diff --git a/apps/app/src/components/plugin/base-path-logos.test.tsx b/apps/app/src/components/plugin/base-path-logos.test.tsx
 new file mode 100644
-index 000000000..4d798c739
+index 0000000..4d798c7
 --- /dev/null
 +++ b/apps/app/src/components/plugin/base-path-logos.test.tsx
 @@ -0,0 +1,44 @@
@@ -147,7 +159,7 @@ index 000000000..4d798c739
 +  });
 +});
 diff --git a/apps/app/src/components/plugin/management/plugin-ui.tsx b/apps/app/src/components/plugin/management/plugin-ui.tsx
-index cc4b7a1d5..5b4963147 100644
+index cc4b7a1..5b49631 100644
 --- a/apps/app/src/components/plugin/management/plugin-ui.tsx
 +++ b/apps/app/src/components/plugin/management/plugin-ui.tsx
 @@ -2,6 +2,7 @@ import { pluginInstallBadge } from "@bb/domain/plugin-install-badge";
@@ -167,8 +179,115 @@ index cc4b7a1d5..5b4963147 100644
        alt=""
        aria-hidden="true"
        data-testid={`plugin-settings-logo-${plugin.id}`}
+diff --git a/apps/app/src/components/sidebar/NavRailSettingsButton.tsx b/apps/app/src/components/sidebar/NavRailSettingsButton.tsx
+index 1aec09a..bcd48e2 100644
+--- a/apps/app/src/components/sidebar/NavRailSettingsButton.tsx
++++ b/apps/app/src/components/sidebar/NavRailSettingsButton.tsx
+@@ -5,6 +5,7 @@ import { cn } from "@bb/shared-ui/lib/utils";
+ import { Tooltip, TooltipContent, TooltipTrigger } from "@bb/shared-ui/tooltip";
+ import { SIDEBAR_RAIL_BUTTON_CLASS } from "@bb/shared-ui/sidebar-row-classes";
+ import { useAppCommandShortcut } from "@/components/commands/AppCommandProvider";
++import { withBasePath } from "@/lib/base-path";
+ 
+ export function NavRailSettingsButton({
+   isSettingsActive,
+@@ -34,7 +35,11 @@ export function NavRailSettingsButton({
+           )}
+           onClick={(event) => {
+             if (event.metaKey || event.ctrlKey) {
+-              window.open(settingsRoutePath, "_blank", "noopener,noreferrer");
++              window.open(
++                withBasePath(settingsRoutePath),
++                "_blank",
++                "noopener,noreferrer",
++              );
+               return;
+             }
+             if (!isSettingsActive) void navigate(settingsRoutePath);
+diff --git a/apps/app/src/components/sidebar/SidebarNavigationModel.tsx b/apps/app/src/components/sidebar/SidebarNavigationModel.tsx
+index a77f2be..7cf8db7 100644
+--- a/apps/app/src/components/sidebar/SidebarNavigationModel.tsx
++++ b/apps/app/src/components/sidebar/SidebarNavigationModel.tsx
+@@ -61,6 +61,7 @@ import {
+   useSidebarNavigationArrangement,
+   type SidebarNavigationArrangement,
+ } from "./useSidebarNavigationArrangement";
++import { withBasePath } from "@/lib/base-path";
+ 
+ export interface SidebarNavigationHostOptions {
+   onNavigate?: () => void;
+@@ -305,7 +306,7 @@ export function SidebarNavigationModelProvider({
+         onNavigate: current.host.onNavigate,
+       });
+     const openInBrowserTab = (routePath: string) => {
+-      window.open(routePath, "_blank", "noopener,noreferrer");
++      window.open(withBasePath(routePath), "_blank", "noopener,noreferrer");
+     };
+     return {
+       activate(itemId, options) {
+diff --git a/apps/app/src/components/ui/app-route-anchor.test.tsx b/apps/app/src/components/ui/app-route-anchor.test.tsx
+index 7ceea4f..3d6c316 100644
+--- a/apps/app/src/components/ui/app-route-anchor.test.tsx
++++ b/apps/app/src/components/ui/app-route-anchor.test.tsx
+@@ -208,6 +208,35 @@ describe("RouteAnchor transition navigation", () => {
+     },
+   );
+ 
++  it("keeps the path prefix in the link a new tab opens", () => {
++    vi.stubGlobal("__BB_BASE_PATH__", "/api/ingress/token");
++    try {
++      render(
++        <MemoryRouter initialEntries={["/"]}>
++          <RouteNavigationProvider>
++            <RouteAnchor href="/settings/updates">Updates</RouteAnchor>
++            <RouteAnchor href="/elsewhere">Elsewhere</RouteAnchor>
++            <CurrentPath />
++          </RouteNavigationProvider>
++        </MemoryRouter>,
++        { wrapper: TestQueryClientProvider },
++      );
++      const link = screen.getByRole("link", { name: "Updates" });
++      expect(link.getAttribute("href")).toBe(
++        "/api/ingress/token/settings/updates",
++      );
++      expect(
++        screen.getByRole("link", { name: "Elsewhere" }).getAttribute("href"),
++      ).toBe("/elsewhere");
++      fireEvent.click(link);
++      expect(screen.getByTestId("current-path").textContent).toBe(
++        "/settings/updates",
++      );
++    } finally {
++      vi.unstubAllGlobals();
++    }
++  });
++
+   it("leaves shift-click to the browser", () => {
+     render(
+       <MemoryRouter initialEntries={["/threads/thr-current"]}>
+diff --git a/apps/app/src/components/ui/app-route-anchor.tsx b/apps/app/src/components/ui/app-route-anchor.tsx
+index f55fe5b..fa8ab80 100644
+--- a/apps/app/src/components/ui/app-route-anchor.tsx
++++ b/apps/app/src/components/ui/app-route-anchor.tsx
+@@ -21,6 +21,7 @@ import {
+   resolveRouteHref,
+ } from "@/lib/route-paths";
+ import { startThreadOpenReads } from "@/hooks/queries/thread-queries";
++import { withBasePath } from "@/lib/base-path";
+ import { getDesktopBrowserApi } from "@/lib/bb-desktop";
+ import { openPaneContentInSplit } from "@/lib/split-layout/openPaneContentInSplit";
+ import { paneContentForPathname } from "@/views/thread-detail/splitThreadNavigation";
+@@ -301,7 +302,7 @@ export function RouteAnchor({
+   return (
+     <a
+       {...anchorProps}
+-      href={href}
++      href={route === null || href === undefined ? href : withBasePath(href)}
+       rel={route === null ? rel : undefined}
+       target={route === null ? target : undefined}
+       onClick={handleClick}
 diff --git a/apps/app/src/hooks/usePluginFrontendBoot.ts b/apps/app/src/hooks/usePluginFrontendBoot.ts
-index 3032187fc..fa7a308c3 100644
+index 3032187..fa7a308 100644
 --- a/apps/app/src/hooks/usePluginFrontendBoot.ts
 +++ b/apps/app/src/hooks/usePluginFrontendBoot.ts
 @@ -1,3 +1,4 @@
@@ -193,7 +312,7 @@ index 3032187fc..fa7a308c3 100644
          }
        })
 diff --git a/apps/app/src/lib/api-server.ts b/apps/app/src/lib/api-server.ts
-index 8440b7339..96ca2f9f0 100644
+index 8440b73..96ca2f9 100644
 --- a/apps/app/src/lib/api-server.ts
 +++ b/apps/app/src/lib/api-server.ts
 @@ -1,8 +1,8 @@
@@ -209,7 +328,7 @@ index 8440b7339..96ca2f9f0 100644
  
 diff --git a/apps/app/src/lib/base-path.test.ts b/apps/app/src/lib/base-path.test.ts
 new file mode 100644
-index 000000000..bb017243d
+index 0000000..bb01724
 --- /dev/null
 +++ b/apps/app/src/lib/base-path.test.ts
 @@ -0,0 +1,103 @@
@@ -318,10 +437,10 @@ index 000000000..bb017243d
 +});
 diff --git a/apps/app/src/lib/base-path.ts b/apps/app/src/lib/base-path.ts
 new file mode 100644
-index 000000000..6734c9e6e
+index 0000000..b2f22be
 --- /dev/null
 +++ b/apps/app/src/lib/base-path.ts
-@@ -0,0 +1,84 @@
+@@ -0,0 +1,91 @@
 +import {
 +  basePath,
 +  hasBasePath,
@@ -329,6 +448,13 @@ index 000000000..6734c9e6e
 +} from "@bb/shared-ui/lib/base-path";
 +
 +export { basePath, withBasePath };
++
++export function withoutBasePath(path: string): string {
++  const base = basePath();
++  return base !== "" && hasBasePath(path, base)
++    ? path.slice(base.length) || "/"
++    : path;
++}
 +
 +type FetchFunction = (
 +  input: RequestInfo | URL,
@@ -407,7 +533,7 @@ index 000000000..6734c9e6e
 +  return path === null ? null : withBasePath(path);
 +}
 diff --git a/apps/app/src/lib/dev-websocket-url.test.ts b/apps/app/src/lib/dev-websocket-url.test.ts
-index 1881324a0..65254089c 100644
+index 1881324..6525408 100644
 --- a/apps/app/src/lib/dev-websocket-url.test.ts
 +++ b/apps/app/src/lib/dev-websocket-url.test.ts
 @@ -1,9 +1,10 @@
@@ -441,7 +567,7 @@ index 1881324a0..65254089c 100644
      vi.stubGlobal("__BB_DEV_WS_BROWSER_HOST_PORT__", 23_802);
      vi.stubGlobal("__BB_DEV_APP_BROWSER_HOST_PORT__", 15_802);
 diff --git a/apps/app/src/lib/dev-websocket-url.ts b/apps/app/src/lib/dev-websocket-url.ts
-index 7793c0d7d..5527e4fed 100644
+index 7793c0d..5527e4f 100644
 --- a/apps/app/src/lib/dev-websocket-url.ts
 +++ b/apps/app/src/lib/dev-websocket-url.ts
 @@ -1,3 +1,5 @@
@@ -458,8 +584,122 @@ index 7793c0d7d..5527e4fed 100644
 +    `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}${withBasePath(path)}`
    );
  }
+diff --git a/apps/app/src/lib/favicon-color-preference.test.ts b/apps/app/src/lib/favicon-color-preference.test.ts
+index dbdbdf5..2c39b4c 100644
+--- a/apps/app/src/lib/favicon-color-preference.test.ts
++++ b/apps/app/src/lib/favicon-color-preference.test.ts
+@@ -90,12 +90,14 @@ describe("favicon rendering", () => {
+ 
+   class FakeImage {
+     static created = 0;
++    static sources: string[] = [];
+     naturalWidth = 32;
+     naturalHeight = 32;
+     onload: (() => void) | null = null;
+     onerror: (() => void) | null = null;
+-    set src(_value: string) {
++    set src(value: string) {
+       FakeImage.created += 1;
++      FakeImage.sources.push(value);
+       queueMicrotask(() => this.onload?.());
+     }
+   }
+@@ -126,6 +128,22 @@ describe("favicon rendering", () => {
+     unmount();
+   });
+ 
++  it("loads the glyphs from under the injected path prefix", async () => {
++    stubDisplayMode(false);
++    FakeImage.sources = [];
++    vi.stubGlobal("Image", FakeImage);
++    vi.stubGlobal("__BB_BASE_PATH__", "/api/ingress/token");
++    const module = await loadFreshModule();
++    module.initializeFavicon();
++
++    const { unmount } = renderHook(() => module.useFaviconBadge("unread"));
++    await waitFor(() => expect(FakeImage.sources).toHaveLength(2));
++    for (const source of FakeImage.sources) {
++      expect(source).toMatch(/^\/api\/ingress\/token\/favicon-/u);
++    }
++    unmount();
++  });
++
+   it("skips favicon image work in standalone display mode", async () => {
+     stubDisplayMode(true);
+     FakeImage.created = 0;
+diff --git a/apps/app/src/lib/favicon-color-preference.ts b/apps/app/src/lib/favicon-color-preference.ts
+index 77ff21e..9cd7f6d 100644
+--- a/apps/app/src/lib/favicon-color-preference.ts
++++ b/apps/app/src/lib/favicon-color-preference.ts
+@@ -12,6 +12,7 @@ import {
+   subscribeMediaQuery,
+ } from "@bb/shared-ui/hooks/use-media-query";
+ import { useSystemConfig } from "@/hooks/queries/system-queries";
++import { withBasePath } from "@/lib/base-path";
+ 
+ export const FAVICON_COLOR_STORAGE_KEY = "bb.faviconColor";
+ 
+@@ -107,7 +108,9 @@ interface UnreadBadgeDot {
+ }
+ 
+ export function getFaviconGlyphHref(): string {
+-  return import.meta.env.DEV ? "/favicon-32x32-dev.png" : "/favicon-32x32.png";
++  return withBasePath(
++    import.meta.env.DEV ? "/favicon-32x32-dev.png" : "/favicon-32x32.png",
++  );
+ }
+ 
+ function getFaviconVariantSuffix(): string {
+@@ -130,13 +133,17 @@ function getTintedAssetSuffix(colorPreference: FaviconColorPreference): string {
+ }
+ 
+ function getPwaManifestHref(colorPreference: FaviconColorPreference): string {
+-  return `/manifest${getTintedAssetSuffix(colorPreference)}.webmanifest`;
++  return withBasePath(
++    `/manifest${getTintedAssetSuffix(colorPreference)}.webmanifest`,
++  );
+ }
+ 
+ function getAppleTouchIconHref(
+   colorPreference: FaviconColorPreference,
+ ): string {
+-  return `/apple-touch-icon${getTintedAssetSuffix(colorPreference)}.png`;
++  return withBasePath(
++    `/apple-touch-icon${getTintedAssetSuffix(colorPreference)}.png`,
++  );
+ }
+ 
+ function applyInstallIconState(colorPreference: FaviconColorPreference): void {
+@@ -237,7 +244,7 @@ async function applyFaviconState(state: FaviconRenderState): Promise<void> {
+   const suffix = getFaviconVariantSuffix();
+   const links = await Promise.all(
+     FAVICON_SIZES.map(async (size): Promise<RenderedFaviconLink> => {
+-      const baseHref = `/favicon-${size}x${size}${suffix}.png`;
++      const baseHref = withBasePath(`/favicon-${size}x${size}${suffix}.png`);
+       const href = await createFaviconHref({
+         badge: state.badge,
+         baseHref,
+diff --git a/apps/app/src/lib/markdown-clipboard.ts b/apps/app/src/lib/markdown-clipboard.ts
+index 76a0493..1632dc3 100644
+--- a/apps/app/src/lib/markdown-clipboard.ts
++++ b/apps/app/src/lib/markdown-clipboard.ts
+@@ -1,3 +1,5 @@
++import { withoutBasePath } from "@/lib/base-path";
++
+ const omittedElements =
+   "button, script, style, input, textarea, select, audio, video, canvas, embed, iframe, object, meta, link, [data-clipboard-ignore]";
+ const blockTags = new Set([
+@@ -264,7 +266,7 @@ function nodeMarkdown(node: Node): string {
+     if (node.hasAttribute("data-clipboard-inline-code"))
+       return codeSpan(node.textContent ?? "");
+     if (node.hasAttribute("data-bare-url")) return node.textContent ?? "";
+-    const href = safeUrl(node.getAttribute("href") ?? "");
++    const href = withoutBasePath(safeUrl(node.getAttribute("href") ?? ""));
+     return href
+       ? `[${content}](${href.replace(/([\\()])/g, "\\$1")})`
+       : content;
 diff --git a/apps/app/src/lib/plugin-frontend.ts b/apps/app/src/lib/plugin-frontend.ts
-index dbcab06ff..3bd10dfb2 100644
+index 2b27470..1e8f434 100644
 --- a/apps/app/src/lib/plugin-frontend.ts
 +++ b/apps/app/src/lib/plugin-frontend.ts
 @@ -1,3 +1,4 @@
@@ -467,7 +707,7 @@ index dbcab06ff..3bd10dfb2 100644
  import * as voiceInputTextarea from "@bb/shared-ui/voice-input-textarea";
  import * as react from "react";
  import * as reactDom from "react-dom";
-@@ -332,16 +333,19 @@ export async function fetchFrontendCandidates(
+@@ -362,16 +363,19 @@ export async function fetchFrontendCandidates(
    const logoUrls = new Map<string, PluginLogoUrls>();
    const assetIcons = new Map<string, string>();
    for (const plugin of plugins) {
@@ -492,7 +732,7 @@ index dbcab06ff..3bd10dfb2 100644
      });
      if (
        plugin.status !== "running" &&
-@@ -352,7 +356,16 @@ export async function fetchFrontendCandidates(
+@@ -382,7 +386,16 @@ export async function fetchFrontendCandidates(
      }
      const bundle = plugin.app.bundle;
      if (bundle === null) continue;
@@ -510,8 +750,63 @@ index dbcab06ff..3bd10dfb2 100644
    }
    setPluginLogoUrls(logoUrls);
    setPluginAssetIcons(assetIcons);
+diff --git a/apps/app/src/lib/route-paths.test.ts b/apps/app/src/lib/route-paths.test.ts
+index 81aa799..dc604a9 100644
+--- a/apps/app/src/lib/route-paths.test.ts
++++ b/apps/app/src/lib/route-paths.test.ts
+@@ -1,4 +1,4 @@
+-import { describe, expect, it } from "vitest";
++import { describe, expect, it, vi } from "vitest";
+ import { PERSONAL_PROJECT_ID } from "@bb/domain";
+ import {
+   getPluginDetailRoutePath,
+@@ -185,6 +185,20 @@ describe("route path helpers", () => {
+     });
+   });
+ 
++  it("resolves hrefs that carry the injected path prefix", () => {
++    vi.stubGlobal("window", { __BB_BASE_PATH__: "/api/ingress/token" });
++    try {
++      expect(
++        resolveRouteHref({
++          currentOrigin: "https://bb.local",
++          href: "/api/ingress/token/threads/thr_a#msg=4",
++        }),
++      ).toEqual({ path: "/threads/thr_a#msg=4" });
++    } finally {
++      vi.unstubAllGlobals();
++    }
++  });
++
+   it("rejects external and protocol-relative route-shaped hrefs", () => {
+     expect(
+       resolveRouteHref({
+diff --git a/apps/app/src/lib/route-paths.ts b/apps/app/src/lib/route-paths.ts
+index ac8cc8e..a4fad3c 100644
+--- a/apps/app/src/lib/route-paths.ts
++++ b/apps/app/src/lib/route-paths.ts
+@@ -1,3 +1,4 @@
++import { withoutBasePath } from "@/lib/base-path";
+ import { matchPath } from "react-router-dom";
+ import {
+   PLUGIN_DETAIL_ROUTE_PATH,
+@@ -170,11 +171,12 @@ export function resolveRouteHref({
+     return null;
+   }
+ 
+-  if (url.origin !== currentOrigin || !isRoutePath({ path: url.pathname })) {
++  const pathname = withoutBasePath(url.pathname);
++  if (url.origin !== currentOrigin || !isRoutePath({ path: pathname })) {
+     return null;
+   }
+ 
+   return {
+-    path: `${url.pathname}${url.search}${url.hash}`,
++    path: `${pathname}${url.search}${url.hash}`,
+   };
+ }
 diff --git a/apps/app/src/lib/save-file.test.ts b/apps/app/src/lib/save-file.test.ts
-index abeda0883..820665260 100644
+index abeda08..8206652 100644
 --- a/apps/app/src/lib/save-file.test.ts
 +++ b/apps/app/src/lib/save-file.test.ts
 @@ -88,6 +88,23 @@ describe("saveFile", () => {
@@ -539,7 +834,7 @@ index abeda0883..820665260 100644
      installShell(true);
      await expect(
 diff --git a/apps/app/src/lib/save-file.ts b/apps/app/src/lib/save-file.ts
-index 7e63c4194..4bb3fc753 100644
+index 7e63c41..4bb3fc7 100644
 --- a/apps/app/src/lib/save-file.ts
 +++ b/apps/app/src/lib/save-file.ts
 @@ -1,4 +1,5 @@
@@ -558,7 +853,7 @@ index 7e63c4194..4bb3fc753 100644
      anchor.href = href;
      anchor.download = request.fileName;
 diff --git a/apps/app/src/lib/sdk.ts b/apps/app/src/lib/sdk.ts
-index af12b3e87..4d34ddd70 100644
+index af12b3e..4d34ddd 100644
 --- a/apps/app/src/lib/sdk.ts
 +++ b/apps/app/src/lib/sdk.ts
 @@ -1,8 +1,8 @@
@@ -573,7 +868,7 @@ index af12b3e87..4d34ddd70 100644
  export const sdk = createBrowserBbSdk({
    baseUrl: BASE_URL,
 diff --git a/apps/app/src/main.tsx b/apps/app/src/main.tsx
-index 2a70dd230..878654b2f 100644
+index 2a70dd2..878654b 100644
 --- a/apps/app/src/main.tsx
 +++ b/apps/app/src/main.tsx
 @@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
@@ -602,7 +897,7 @@ index 2a70dd230..878654b2f 100644
                <PluginActionContextProvider>
                  <App />
 diff --git a/apps/app/vite.config.ts b/apps/app/vite.config.ts
-index 22e815d08..9f129cfca 100644
+index 22e815d..9f129cf 100644
 --- a/apps/app/vite.config.ts
 +++ b/apps/app/vite.config.ts
 @@ -33,6 +33,19 @@ export const sharedViteConfig = {
@@ -626,10 +921,10 @@ index 22e815d08..9f129cfca 100644
      reportCompressedSize: false,
      assetsInlineLimit: (filePath) =>
 diff --git a/packages/shared-ui/package.json b/packages/shared-ui/package.json
-index 6fe32edcb..5d30617f8 100644
+index bd23bd4..90ac085 100644
 --- a/packages/shared-ui/package.json
 +++ b/packages/shared-ui/package.json
-@@ -580,6 +580,11 @@
+@@ -585,6 +585,11 @@
        "types": "./src/lib/absolute-file-path.ts",
        "default": "./src/lib/absolute-file-path.ts"
      },
@@ -643,7 +938,7 @@ index 6fe32edcb..5d30617f8 100644
        "types": "./src/lib/format-byte-size.ts",
 diff --git a/packages/shared-ui/src/components/ui/plugin-icon.base-path.test.tsx b/packages/shared-ui/src/components/ui/plugin-icon.base-path.test.tsx
 new file mode 100644
-index 000000000..374762833
+index 0000000..3747628
 --- /dev/null
 +++ b/packages/shared-ui/src/components/ui/plugin-icon.base-path.test.tsx
 @@ -0,0 +1,38 @@
@@ -686,7 +981,7 @@ index 000000000..374762833
 +  });
 +});
 diff --git a/packages/shared-ui/src/components/ui/plugin-icon.tsx b/packages/shared-ui/src/components/ui/plugin-icon.tsx
-index 3a06aee53..dfd1ff77e 100644
+index 3a06aee..dfd1ff7 100644
 --- a/packages/shared-ui/src/components/ui/plugin-icon.tsx
 +++ b/packages/shared-ui/src/components/ui/plugin-icon.tsx
 @@ -1,5 +1,6 @@
@@ -716,7 +1011,7 @@ index 3a06aee53..dfd1ff77e 100644
        onError={() => setFailedIconUrl(iconUrl)}
 diff --git a/packages/shared-ui/src/lib/base-path.ts b/packages/shared-ui/src/lib/base-path.ts
 new file mode 100644
-index 000000000..e9626c2bd
+index 0000000..e9626c2
 --- /dev/null
 +++ b/packages/shared-ui/src/lib/base-path.ts
 @@ -0,0 +1,23 @@
@@ -743,16 +1038,64 @@ index 000000000..e9626c2bd
 +  }
 +  return `${base}${path}`;
 +}
+diff --git a/plugins/docs/app.test.tsx b/plugins/docs/app.test.tsx
+index ac7a245..e1cc529 100644
+--- a/plugins/docs/app.test.tsx
++++ b/plugins/docs/app.test.tsx
+@@ -1006,6 +1006,43 @@ describe("Docs nav panel", () => {
+     });
+   });
+ 
++  it("saves an image's relative path when bb runs under a path prefix", async () => {
++    vi.stubGlobal("__BB_BASE_PATH__", "/api/ingress/token");
++    const saveDocument = vi.fn((rawInput: unknown) =>
++      saved((rawInput as { path: string }).path),
++    );
++    const slot = renderDocs(
++      app.navPanels[0]!,
++      { subPath: "personal/projects/prefixed.md" },
++      {
++        docs: {
++          listNotes: () => listNotesResult([]),
++          readDocument: () =>
++            documentResult(
++              "projects/prefixed.md",
++              "# Prefixed\n\n| Note | Sketch |\n| --- | --- |\n| Before | ![Sketch](./_attachments/sketch.png) |",
++              "sha-1",
++            ),
++          saveDocument,
++        },
++      },
++    );
++    const cell = await slot.findByText("Before");
++    expect(slot.container.querySelector("img")?.getAttribute("src")).toBe(
++      "/api/ingress/token/api/v1/file-previews/lease/projects/_attachments/sketch.png",
++    );
++    cell.textContent = "After";
++    fireEvent.input(cell);
++    await waitFor(() => expect(saveDocument).toHaveBeenCalled(), {
++      timeout: 2_000,
++    });
++    expect(saveDocument.mock.calls.at(-1)?.[0]).toMatchObject({
++      content: expect.stringContaining(
++        "| After | ![Sketch](./_attachments/sketch.png) |",
++      ),
++    });
++  });
++
+   it("hides and preserves YAML frontmatter when editing a document", async () => {
+     const frontmatter = [
+       "---\r\n",
 diff --git a/plugins/docs/app.tsx b/plugins/docs/app.tsx
-index d42a18e67..fc808f1c5 100644
+index 63b41f3..61a72e7 100644
 --- a/plugins/docs/app.tsx
 +++ b/plugins/docs/app.tsx
 @@ -1,3 +1,4 @@
 +import { withBasePath } from "@bb/shared-ui/lib/base-path";
+ import { Navigate, Shell, ThreadsView, type Live } from "@get-bb/plugin";
  import {
-   useCallback,
-   useEffect,
-@@ -210,7 +211,7 @@ function relativeFrom(base: string, target: string): string {
+   definePlugin,
+@@ -214,7 +215,7 @@ function relativeFrom(base: string, target: string): string {
  
  function previewUrl(baseUrl: string, notePath: string, source: string): string {
    if (/^(https?:|data:|blob:|#)/i.test(source)) return source;
@@ -761,6 +1104,15 @@ index d42a18e67..fc808f1c5 100644
  }
  
  function displayMarkdown(
+@@ -239,7 +240,7 @@ function storedMarkdown(
+   baseUrl: string,
+   notePath: string,
+ ): string {
+-  const prefix = `${baseUrl}/`;
++  const prefix = `${withBasePath(baseUrl)}/`;
+   return content.replace(
+     /(!\[[^\]]*\]\()([^\s)]+)([^)]*\))/g,
+     (_match, start: string, source: string, end: string) => {
 @@ -1399,7 +1400,7 @@ function HtmlPreview({
        className="min-h-0 flex-1 border-0 bg-white"
        sandbox="allow-scripts"
@@ -771,15 +1123,15 @@ index d42a18e67..fc808f1c5 100644
    );
  }
 diff --git a/plugins/inline-vis/app.tsx b/plugins/inline-vis/app.tsx
-index 8bc9f7210..385c2eca3 100644
+index 4193af8..6789c8f 100644
 --- a/plugins/inline-vis/app.tsx
 +++ b/plugins/inline-vis/app.tsx
 @@ -1,3 +1,4 @@
 +import { withBasePath } from "@bb/shared-ui/lib/base-path";
+ import { Navigate, Shell, ThreadsView } from "@get-bb/plugin";
+ import { definePlugin, useService } from "@get-bb/plugin/app";
  import {
-   useEffect,
-   useLayoutEffect,
-@@ -337,7 +338,7 @@ function OpenPreviewAction({
+@@ -338,7 +339,7 @@ function OpenPreviewAction({
    }
    return (
      <a
@@ -788,7 +1140,7 @@ index 8bc9f7210..385c2eca3 100644
        target="_blank"
        rel="noopener noreferrer"
        aria-label={`Open ${file} in sidebar`}
-@@ -712,7 +713,7 @@ function InlineVisDirective({
+@@ -713,7 +714,7 @@ function InlineVisDirective({
          key={state.sha256}
          title={`inline-vis: ${state.file}`}
          content={state.content}
@@ -797,7 +1149,7 @@ index 8bc9f7210..385c2eca3 100644
          heightKey={state.sha256}
          requested={requestedHeight}
          action={
-@@ -782,7 +783,7 @@ function InlineVisFence({
+@@ -783,7 +784,7 @@ function InlineVisFence({
        <HtmlFrame
          title="inline-vis"
          content={code}
@@ -806,11 +1158,49 @@ index 8bc9f7210..385c2eca3 100644
          heightKey={`fence:${message.id}:${index}`}
          requested={null}
          action={
+diff --git a/plugins/mcp-gateway/app.test.tsx b/plugins/mcp-gateway/app.test.tsx
+index a203b79..5a4ae47 100644
+--- a/plugins/mcp-gateway/app.test.tsx
++++ b/plugins/mcp-gateway/app.test.tsx
+@@ -1433,6 +1433,15 @@ describe("Settings: signing in", () => {
+     }
+   });
+ 
++  it("offers no browser callback origin behind a path prefix", () => {
++    vi.stubGlobal("__BB_BASE_PATH__", "/api/ingress/token");
++    try {
++      expect(signInCallbackOrigin("https://bb.example")).toBeUndefined();
++    } finally {
++      vi.unstubAllGlobals();
++    }
++  });
++
+   it("offers to sign in again when a tool needs more access", async () => {
+     const { slot } = signInWorld(
+       {},
+diff --git a/plugins/mcp-gateway/src/settings-text.ts b/plugins/mcp-gateway/src/settings-text.ts
+index 9fae9a7..f92485c 100644
+--- a/plugins/mcp-gateway/src/settings-text.ts
++++ b/plugins/mcp-gateway/src/settings-text.ts
+@@ -1,3 +1,5 @@
++import { basePath } from "@bb/shared-ui/lib/base-path";
++
+ function parse(address: string): URL | null {
+   try {
+     return new URL(address.trim());
+@@ -44,6 +46,7 @@ export function nameFromAddress(address: string): string {
+ const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
+ 
+ export function signInCallbackOrigin(origin: string): string | undefined {
++  if (basePath() !== "") return undefined;
+   const url = parse(origin);
+   if (url === null) return undefined;
+   if (url.protocol === "https:") return url.origin;
 diff --git a/plugins/tasks/views/activity/task-activity.tsx b/plugins/tasks/views/activity/task-activity.tsx
-index 422f0da08..9e960f265 100644
+index 0a749e2..9dd8287 100644
 --- a/plugins/tasks/views/activity/task-activity.tsx
 +++ b/plugins/tasks/views/activity/task-activity.tsx
-@@ -29,6 +29,7 @@ import {
+@@ -31,6 +31,7 @@ import {
    useStagedAttachmentRetry,
    type StagedAttachment,
  } from "../../components/staged-attachments.js";
@@ -818,7 +1208,7 @@ index 422f0da08..9e960f265 100644
  import { attachmentDownloadUrl } from "../../shared/attachments.js";
  import type {
    Attachment,
-@@ -134,7 +135,7 @@ function UserAvatar({ name }: { name: string }) {
+@@ -138,7 +139,7 @@ function UserAvatar({ name }: { name: string }) {
  function FileAttachmentCard({ attachment }: { attachment: Attachment }) {
    return (
      <a
@@ -827,7 +1217,7 @@ index 422f0da08..9e960f265 100644
        download={attachment.fileName}
        onClick={(event) => {
          event.preventDefault();
-@@ -176,7 +177,7 @@ function ImageAttachmentFigure({
+@@ -180,7 +181,7 @@ function ImageAttachmentFigure({
          onClick={() => onOpenImage(attachment)}
        >
          <img
@@ -837,11 +1227,11 @@ index 422f0da08..9e960f265 100644
            className="h-24 w-auto min-w-15 max-w-full cursor-zoom-in rounded-md border border-border bg-muted object-cover hover:border-input @2xl:h-32 @2xl:min-w-20"
          />
 diff --git a/plugins/tasks/views/detail/attachments.tsx b/plugins/tasks/views/detail/attachments.tsx
-index 869d839cb..7ca3d4908 100644
+index b6257b1..b9310ee 100644
 --- a/plugins/tasks/views/detail/attachments.tsx
 +++ b/plugins/tasks/views/detail/attachments.tsx
 @@ -1,5 +1,6 @@
- import { experimental_saveFile } from "@get-bb/plugin-sdk/app";
+ import { saveFile } from "@get-bb/plugin/experimental-ui";
  import { useEffect, useState } from "react";
 +import { withBasePath } from "@bb/shared-ui/lib/base-path";
  import { attachmentDownloadUrl } from "../../shared/attachments.js";

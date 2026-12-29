@@ -1,7 +1,7 @@
-From c75571fb21369a1a4b508301d9b56787ab4dc812 Mon Sep 17 00:00:00 2001
+From d03832741b7461b7afc823fd7e208dd634a9eb42 Mon Sep 17 00:00:00 2001
 From: s1mptom <1877789+s1mptom@users.noreply.github.com>
 Date: Wed, 2 Dec 2026 00:29:17 +0000
-Subject: [PATCH 1/4] server: serve the app under an HA ingress prefix (opt-in)
+Subject: [PATCH 1/6] server: serve the app under an HA ingress prefix (opt-in)
 
 With BB_TRUST_INGRESS_PATH=1, a valid X-Ingress-Path header makes the
 app shell carry window.__BB_BASE_PATH__ and prefixed root-absolute
@@ -21,7 +21,7 @@ Without the flag or with an invalid header nothing changes.
 
 diff --git a/apps/server/src/browser-request-guard.ingress.test.ts b/apps/server/src/browser-request-guard.ingress.test.ts
 new file mode 100644
-index 000000000..af5030b57
+index 0000000..af5030b
 --- /dev/null
 +++ b/apps/server/src/browser-request-guard.ingress.test.ts
 @@ -0,0 +1,99 @@
@@ -125,7 +125,7 @@ index 000000000..af5030b57
 +  });
 +});
 diff --git a/apps/server/src/browser-request-guard.ts b/apps/server/src/browser-request-guard.ts
-index d46771096..d3cd44bb4 100644
+index d467710..d3cd44b 100644
 --- a/apps/server/src/browser-request-guard.ts
 +++ b/apps/server/src/browser-request-guard.ts
 @@ -3,6 +3,7 @@ import {
@@ -177,7 +177,7 @@ index d46771096..d3cd44bb4 100644
  
 diff --git a/apps/server/src/ingress-path.test.ts b/apps/server/src/ingress-path.test.ts
 new file mode 100644
-index 000000000..d948531f6
+index 0000000..d948531
 --- /dev/null
 +++ b/apps/server/src/ingress-path.test.ts
 @@ -0,0 +1,69 @@
@@ -252,7 +252,7 @@ index 000000000..d948531f6
 +});
 diff --git a/apps/server/src/ingress-path.ts b/apps/server/src/ingress-path.ts
 new file mode 100644
-index 000000000..31f0379bd
+index 0000000..31f0379
 --- /dev/null
 +++ b/apps/server/src/ingress-path.ts
 @@ -0,0 +1,35 @@
@@ -292,7 +292,7 @@ index 000000000..31f0379bd
 +  return prefixed.replace(/<head(\s[^>]*)?>/iu, (head) => `${head}${script}`);
 +}
 diff --git a/apps/server/src/server.ts b/apps/server/src/server.ts
-index 33c6cac14..a7ceb2531 100644
+index f1c2520..88ed4be 100644
 --- a/apps/server/src/server.ts
 +++ b/apps/server/src/server.ts
 @@ -155,6 +155,10 @@ import {
@@ -338,7 +338,7 @@ index 33c6cac14..a7ceb2531 100644
        return new Response(null, { status: 304, headers });
      }
 diff --git a/apps/server/src/static-shell.test.ts b/apps/server/src/static-shell.test.ts
-index 4b37c71f0..d9ed6cef5 100644
+index 4b37c71..d9ed6ce 100644
 --- a/apps/server/src/static-shell.test.ts
 +++ b/apps/server/src/static-shell.test.ts
 @@ -2,7 +2,7 @@ import { mkdtemp, writeFile } from "node:fs/promises";

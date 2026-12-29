@@ -1,7 +1,7 @@
-From 9b1eeeaff12c4c69ef52418bcc65d88682212ad7 Mon Sep 17 00:00:00 2001
+From eef4cb05deab869983bfc4b2f6adfa36c50aa881 Mon Sep 17 00:00:00 2001
 From: s1mptom <1877789+s1mptom@users.noreply.github.com>
 Date: Wed, 2 Dec 2026 00:41:35 +0000
-Subject: [PATCH 3/4] app: follow HA's app-panel route and build links into the
+Subject: [PATCH 3/6] app: follow HA's app-panel route and build links into the
  HA panel
 
 Inside an HA ingress panel (base path injected, running in a parent
@@ -23,7 +23,7 @@ and message links use the HA panel prefix once it is known.
 
 diff --git a/apps/app/src/components/HaPanelBridge.tsx b/apps/app/src/components/HaPanelBridge.tsx
 new file mode 100644
-index 000000000..351c558d4
+index 0000000..351c558
 --- /dev/null
 +++ b/apps/app/src/components/HaPanelBridge.tsx
 @@ -0,0 +1,48 @@
@@ -76,7 +76,7 @@ index 000000000..351c558d4
 +  return null;
 +}
 diff --git a/apps/app/src/core-contributions/message-actions.ts b/apps/app/src/core-contributions/message-actions.ts
-index dad0a6f51..fcf642901 100644
+index dad0a6f..fcf6429 100644
 --- a/apps/app/src/core-contributions/message-actions.ts
 +++ b/apps/app/src/core-contributions/message-actions.ts
 @@ -1,3 +1,4 @@
@@ -100,7 +100,7 @@ index dad0a6f51..fcf642901 100644
                  toast.success("Message link copied");
                } else {
 diff --git a/apps/app/src/core-contributions/thread-actions.ts b/apps/app/src/core-contributions/thread-actions.ts
-index 6caf25da1..0cd07c247 100644
+index f0f73b4..945f6f3 100644
 --- a/apps/app/src/core-contributions/thread-actions.ts
 +++ b/apps/app/src/core-contributions/thread-actions.ts
 @@ -1,3 +1,4 @@
@@ -108,7 +108,7 @@ index 6caf25da1..0cd07c247 100644
  import { useMemo } from "react";
  import { toast } from "sonner";
  import {
-@@ -206,10 +207,9 @@ export default definePluginApp((app) => {
+@@ -205,10 +206,9 @@ export default definePluginApp((app) => {
        label: "Copy link",
        icon: "Copy",
        run: async () => {
@@ -123,7 +123,7 @@ index 6caf25da1..0cd07c247 100644
          } else {
 diff --git a/apps/app/src/lib/ha-panel-bridge.test.ts b/apps/app/src/lib/ha-panel-bridge.test.ts
 new file mode 100644
-index 000000000..b7ac1c654
+index 0000000..b7ac1c6
 --- /dev/null
 +++ b/apps/app/src/lib/ha-panel-bridge.test.ts
 @@ -0,0 +1,186 @@
@@ -315,7 +315,7 @@ index 000000000..b7ac1c654
 +});
 diff --git a/apps/app/src/lib/ha-panel-bridge.ts b/apps/app/src/lib/ha-panel-bridge.ts
 new file mode 100644
-index 000000000..05dade3c5
+index 0000000..05dade3
 --- /dev/null
 +++ b/apps/app/src/lib/ha-panel-bridge.ts
 @@ -0,0 +1,99 @@
@@ -419,7 +419,7 @@ index 000000000..05dade3c5
 +  return `${window.location.origin}${activeHaPanelPrefix ?? basePath()}${path}`;
 +}
 diff --git a/apps/app/src/main.tsx b/apps/app/src/main.tsx
-index 878654b2f..c82c7a3f7 100644
+index 878654b..c82c7a3 100644
 --- a/apps/app/src/main.tsx
 +++ b/apps/app/src/main.tsx
 @@ -1,3 +1,4 @@

@@ -23,8 +23,9 @@ The add-on image installs the latest release of this repository at build time.
 
 ## What the patches change
 
-Everything except the scrolling fix is opt-in by `BB_TRUST_INGRESS_PATH=1`. Without the
-flag, or without the header, the rest of the build behaves exactly like upstream.
+Everything except the scrolling fix is opt-in by `BB_TRUST_INGRESS_PATH=1`, and the
+updates page by a variable of its own. Without the flags, or without the header, the rest
+of the build behaves exactly like upstream.
 
 - **Server:** reads the `X-Ingress-Path` header the HA Supervisor sends (validated:
   plain path segments, no `.`/`..`, at most 1024 characters), injects it as
@@ -39,6 +40,12 @@ flag, or without the header, the rest of the build behaves exactly like upstream
   same thread, and copied thread links open inside HA.
 - **Timeline scrolling** (always on): transparent layers over the thread no longer keep
   Chromium from picking what to scroll. Fixes upstream issue 3979.
+
+- **Updates** (opt-in by `BB_UPDATES_PAGE=<pluginId>/<panelPath>`): bb stops comparing
+  itself with `bb-app` on npm, which lacks these patches, and Settings → Updates links to
+  that plugin page in place of bb's own row. While the page is there, the Claude Code of
+  the server's machine leaves bb's own update lists. The add-on points the variable at its
+  Updates page.
 
 ## Releases
 

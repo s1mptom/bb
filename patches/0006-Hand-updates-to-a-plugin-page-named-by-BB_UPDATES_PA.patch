@@ -1,0 +1,539 @@
+From 41d6d6ec8db91550f58e15cc0cbb56726b73129b Mon Sep 17 00:00:00 2001
+From: s1mptom <1877789+s1mptom@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 10:08:06 +0000
+Subject: [PATCH 6/6] Hand updates to a plugin page named by BB_UPDATES_PAGE
+
+This build comes from a fork's releases, but bb compared itself with bb-app
+on npm and offered `npx bb-app@latest`, which lacks the fork's patches. The
+add-on that ships it has its own page for updating bb and every tool.
+
+With BB_UPDATES_PAGE=<pluginId>/<panelPath> the server skips the npm lookup
+and names the page in the app shell. Settings -> Updates then links to it in
+place of bb's own row. While that plugin registers the page, the Claude Code
+CLI of the server's machine leaves the native update lists, the sidebar's
+included; other agent CLIs, machines and plugins stay. Without the variable
+nothing changes.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../settings/UpdatesSettingsSection.test.tsx  | 86 ++++++++++++++++++-
+ .../settings/UpdatesSettingsSection.tsx       | 39 ++++++++-
+ apps/app/src/hooks/useUpdateInventory.test.ts | 30 +++++++
+ apps/app/src/hooks/useUpdateInventory.ts      | 31 ++++++-
+ apps/app/src/hooks/useUpdatesPage.ts          | 33 +++++++
+ apps/server/src/server.ts                     |  3 +-
+ .../server/src/services/system/app-version.ts |  7 +-
+ apps/server/src/updates-page.test.ts          | 41 +++++++++
+ apps/server/src/updates-page.ts               | 21 +++++
+ apps/server/test/system/app-version.test.ts   | 18 ++++
+ 10 files changed, 301 insertions(+), 8 deletions(-)
+ create mode 100644 apps/app/src/hooks/useUpdatesPage.ts
+ create mode 100644 apps/server/src/updates-page.test.ts
+ create mode 100644 apps/server/src/updates-page.ts
+
+diff --git a/apps/app/src/components/settings/UpdatesSettingsSection.test.tsx b/apps/app/src/components/settings/UpdatesSettingsSection.test.tsx
+index 33f8195..925a125 100644
+--- a/apps/app/src/components/settings/UpdatesSettingsSection.test.tsx
++++ b/apps/app/src/components/settings/UpdatesSettingsSection.test.tsx
+@@ -34,9 +34,23 @@ import {
+   getProviderCliInstallLogState,
+ } from "@/components/provider-cli/provider-cli-install-log";
+ import { appToast } from "@/components/ui/app-toast";
+-import { makePluginShellSummary } from "@/test/fixtures/plugins";
++import {
++  makePluginRegistrationSet,
++  makePluginShellSummary,
++} from "@/test/fixtures/plugins";
++import {
++  markPluginFrontendsSettled,
++  resetPluginFrontendBootStateForTest,
++} from "@/lib/plugin-frontend-boot-state";
++import {
++  resetPluginSlotStoreForTest,
++  setPluginSlotRegistrations,
++} from "@/lib/plugin-slots";
+ import { makeSystemConfig } from "@/test/fixtures/system-config";
+-import { buildUpdateInventoryPlugins } from "@/hooks/useUpdateInventory";
++import {
++  buildUpdateInventoryPlugins,
++  leaveToUpdatesPage,
++} from "@/hooks/useUpdateInventory";
+ import { sdk } from "@/lib/sdk";
+ import { useDesktopUpdateInfo } from "@/hooks/useDesktopUpdateInfo";
+ import {
+@@ -411,9 +425,77 @@ afterEach(() => {
+     makeSystemConfig({ primaryHostId: "host_primary" }),
+   );
+   vi.unstubAllGlobals();
++  resetPluginSlotStoreForTest();
++  resetPluginFrontendBootStateForTest();
+ });
+ 
+ describe("UpdatesSettingsSection", () => {
++  it("lists no Claude Code row on a machine whose Claude Code the updates page covers", () => {
++    useWebApp();
++    const machine = makeMachine({
++      host: makeHost({ id: "host_primary", name: "add-on" }),
++      isPrimary: true,
++      issues: [
++        makeUpdateIssue({ provider: "claude-code" }),
++        makeUpdateIssue({ provider: "codex" }),
++      ],
++    });
++    vi.mocked(useUpdateInventory).mockReturnValue(
++      makeInventory({ machines: [leaveToUpdatesPage(machine)] }),
++    );
++    renderSection();
++    expect(document.querySelector('[data-provider-avatar="codex"]')).not.toBe(
++      null,
++    );
++    expect(
++      document.querySelector('[data-provider-avatar="claude-code"]'),
++    ).toBeNull();
++  });
++
++  it("points to the updates page named by the server instead of checking npm", async () => {
++    vi.stubGlobal("__BB_UPDATES_PAGE__", "addon/updates");
++    useWebApp();
++    vi.mocked(useUpdateInventory).mockReturnValue(
++      makeInventory({
++        systemVersion: {
++          ...makeInventory({}).systemVersion!,
++          latestVersion: null,
++        },
++      }),
++    );
++    renderSection();
++    expect(
++      screen.getByText("bb and Claude Code are updated on the Updates page."),
++    ).toBeDefined();
++    expect(screen.queryByRole("link", { name: /^Open/u })).toBeNull();
++
++    act(() => markPluginFrontendsSettled());
++    expect(
++      screen.getByRole("link", { name: "Open plugin" }).getAttribute("href"),
++    ).toBe("/plugins/addon");
++    expect(screen.queryByText(/npm/u)).toBeNull();
++
++    act(() =>
++      setPluginSlotRegistrations(
++        "addon",
++        makePluginRegistrationSet({
++          navPanels: [
++            {
++              id: "updates",
++              title: "Updates",
++              icon: "Download",
++              path: "updates",
++              component: () => null,
++            },
++          ],
++        }),
++      ),
++    );
++    expect(
++      screen.getByRole("link", { name: "Open Updates" }).getAttribute("href"),
++    ).toBe("/plugins/addon/updates");
++  });
++
+   it("renders an update from a server without update scheduling fields", async () => {
+     useWebApp();
+     const legacyStatus = makeAppUpdateStatus();
+diff --git a/apps/app/src/components/settings/UpdatesSettingsSection.tsx b/apps/app/src/components/settings/UpdatesSettingsSection.tsx
+index 1dffe71..13052ac 100644
+--- a/apps/app/src/components/settings/UpdatesSettingsSection.tsx
++++ b/apps/app/src/components/settings/UpdatesSettingsSection.tsx
+@@ -107,6 +107,7 @@ import {
+ } from "@/hooks/queries/plugin-update-job-queries";
+ import { PluginIcon } from "@/components/plugin/PluginIcon";
+ import { useHostDaemon } from "@/hooks/useHostDaemon";
++import { useUpdatesPage, type UpdatesPage } from "@/hooks/useUpdatesPage";
+ import { useDesktopUpdateInfo } from "@/hooks/useDesktopUpdateInfo";
+ import { copyToClipboardWithToast } from "@/lib/clipboard";
+ import {
+@@ -794,6 +795,33 @@ export function BbAppUpdateRows({
+   return row(metadata, settledStatus);
+ }
+ 
++function UpdatesPageRow({ page }: { page: UpdatesPage }) {
++  const to = page.path ?? getPluginDetailRoutePath({ pluginId: page.pluginId });
++  return (
++    <UpdatesRow
++      name="bb"
++      leading={<BbLogo className="size-4 -translate-y-px" />}
++      actions={
++        page.loading ? null : (
++          <RowActions>
++            <Button asChild size="sm" variant="outline">
++              <Link to={to}>
++                {page.path === null ? "Open plugin" : "Open Updates"}
++              </Link>
++            </Button>
++          </RowActions>
++        )
++      }
++    >
++      <span className="text-muted-foreground">
++        {page.path === null && !page.loading
++          ? "bb is updated on the page of a plugin that is not running."
++          : "bb and Claude Code are updated on the Updates page."}
++      </span>
++    </UpdatesRow>
++  );
++}
++
+ function ScheduledUpdateSplitButton({
+   updateNowPending,
+   onUpdateNow,
+@@ -1018,7 +1046,9 @@ function visibleInstalledProviderEntries(
+     return [];
+   }
+   return providerCliEntries(machine.providerStatus).filter(
+-    (entry) => entry.status.installed,
++    (entry) =>
++      entry.status.installed &&
++      !machine.updatesPageProviders?.has(entry.provider),
+   );
+ }
+ 
+@@ -2207,6 +2237,7 @@ export function UpdatesSettingsSection() {
+   const { localDaemonHostId } = useHostDaemon();
+   const serverPrimaryHostId = useSystemConfig().data?.primaryHostId ?? null;
+   const { desktopApi, desktopInfo, isDesktop } = useDesktopUpdateInfo();
++  const updatesPage = useUpdatesPage();
+   const retryHostUpdate = useRetryHostUpdate();
+   const isChecking = useSyncExternalStore(
+     subscribeAppUpdateCheck,
+@@ -2447,7 +2478,11 @@ export function UpdatesSettingsSection() {
+             {releaseNotesPanel("desktop")}
+           </>
+         ) : null}
+-        {serverAppRow}
++        {updatesPage === null ? (
++          serverAppRow
++        ) : (
++          <UpdatesPageRow page={updatesPage} />
++        )}
+         {releaseNotesPanel("server")}
+         {inventory.mobileApp === null ? null : (
+           <MobileAppUpdateRow
+diff --git a/apps/app/src/hooks/useUpdateInventory.test.ts b/apps/app/src/hooks/useUpdateInventory.test.ts
+index f3722b3..bb2879c 100644
+--- a/apps/app/src/hooks/useUpdateInventory.test.ts
++++ b/apps/app/src/hooks/useUpdateInventory.test.ts
+@@ -12,6 +12,7 @@ import { makePluginShellSummary } from "@/test/fixtures/plugins";
+ import {
+   buildUpdateInventoryPlugins,
+   buildUpdateInventoryProviderIssues,
++  leaveToUpdatesPage,
+   resolveAppUpdateAvailable,
+   sourceUpdateBadgeDueAt,
+   updateInventoryHosts,
+@@ -39,6 +40,35 @@ function providerStatus(
+   };
+ }
+ 
++describe("leaveToUpdatesPage", () => {
++  it("takes only Claude Code out of the machine's native update list", () => {
++    const status: ProviderCliStatusResponse = {
++      codex: providerStatus("Codex", {
++        latestVersion: "1.1.0",
++        needsUpdate: true,
++      }),
++      "claude-code": providerStatus("Claude Code", {
++        latestVersion: "1.1.0",
++        needsUpdate: true,
++      }),
++    };
++    const machine = leaveToUpdatesPage({
++      host: makeHost({ id: "host_primary", name: "add-on" }),
++      isPrimary: true,
++      providerStatus: status,
++      statusPending: false,
++      statusError: false,
++      statusFetching: false,
++      issues: buildUpdateInventoryProviderIssues(status),
++      canRetryDaemonUpdate: false,
++    });
++
++    expect(machine.issues.map((issue) => issue.provider)).toEqual(["codex"]);
++    expect([...(machine.updatesPageProviders ?? [])]).toEqual(["claude-code"]);
++    expect(machine.providerStatus).toBe(status);
++  });
++});
++
+ describe("buildUpdateInventoryProviderIssues", () => {
+   it("includes Grok Build updates in the machine inventory", () => {
+     const status: ProviderCliStatusResponse = {
+diff --git a/apps/app/src/hooks/useUpdateInventory.ts b/apps/app/src/hooks/useUpdateInventory.ts
+index 8609574..ead5306 100644
+--- a/apps/app/src/hooks/useUpdateInventory.ts
++++ b/apps/app/src/hooks/useUpdateInventory.ts
+@@ -1,7 +1,10 @@
+ import { useEffect, useMemo } from "react";
+ import { useQueries } from "@tanstack/react-query";
+ import type { Host } from "@bb/domain";
+-import type { ProviderCliStatusResponse } from "@bb/host-daemon-contract";
++import type {
++  ProviderCliKey,
++  ProviderCliStatusResponse,
++} from "@bb/host-daemon-contract";
+ import type {
+   PluginShellSummary,
+   SystemAppUpdateStatus,
+@@ -39,6 +42,7 @@ import {
+   type MobileAppInstall,
+ } from "@/lib/native-shell/mobile-app-update";
+ import { useTimeReached } from "@/hooks/useTimeReached";
++import { useUpdatesPage } from "@/hooks/useUpdatesPage";
+ import { sdk } from "@/lib/sdk";
+ 
+ export interface UpdateInventoryMachine {
+@@ -50,6 +54,7 @@ export interface UpdateInventoryMachine {
+   statusFetching: boolean;
+   issues: ProviderCliIssue[];
+   canRetryDaemonUpdate: boolean;
++  updatesPageProviders?: ReadonlySet<ProviderCliKey>;
+ }
+ 
+ export type UpdateInventoryPlugin =
+@@ -93,6 +98,24 @@ export function buildUpdateInventoryProviderIssues(
+     .filter(isProviderCliIssue);
+ }
+ 
++const UPDATES_PAGE_PROVIDERS: ReadonlySet<ProviderCliKey> = new Set([
++  "claude-code",
++]);
++
++export function leaveToUpdatesPage(
++  machine: UpdateInventoryMachine,
++): UpdateInventoryMachine {
++  return {
++    ...machine,
++    issues: machine.issues.filter(
++      (issue) =>
++        !UPDATES_PAGE_PROVIDERS.has(issue.provider) ||
++        !isProviderCliUpdateIssue(issue),
++    ),
++    updatesPageProviders: UPDATES_PAGE_PROVIDERS,
++  };
++}
++
+ export function buildUpdateInventoryPlugins(
+   plugins: readonly PluginShellSummary[],
+ ): UpdateInventoryPlugins {
+@@ -171,6 +194,7 @@ export function useUpdateInventory(
+   const systemConfigQuery = useSystemConfig({ enabled });
+   const hostsQuery = useHosts({ enabled });
+   const { desktopInfo, isDesktop } = useDesktopUpdateInfo();
++  const updatesPageRunning = (useUpdatesPage()?.path ?? null) !== null;
+   const installedPlugins = usePluginShellSummary({ enabled }).data;
+   const pluginAttentionCount = pluginsNeedingAttention(
+     installedPlugins ?? [],
+@@ -250,7 +274,7 @@ export function useUpdateInventory(
+       providerStatus === null
+         ? []
+         : buildUpdateInventoryProviderIssues(providerStatus);
+-    return {
++    const machine: UpdateInventoryMachine = {
+       host,
+       isPrimary: host.id === primaryHostId,
+       providerStatus,
+@@ -260,6 +284,9 @@ export function useUpdateInventory(
+       issues,
+       canRetryDaemonUpdate: hostCanRetryUpdate(host),
+     };
++    return updatesPageRunning && machine.isPrimary
++      ? leaveToUpdatesPage(machine)
++      : machine;
+   });
+ 
+   const systemVersion = systemVersionQuery.data;
+diff --git a/apps/app/src/hooks/useUpdatesPage.ts b/apps/app/src/hooks/useUpdatesPage.ts
+new file mode 100644
+index 0000000..0b7ed1b
+--- /dev/null
++++ b/apps/app/src/hooks/useUpdatesPage.ts
+@@ -0,0 +1,33 @@
++import {
++  usePluginFrontendSettled,
++  usePluginSlotKind,
++} from "@/lib/plugin-slots";
++import { getPluginPanelRoutePath } from "@/lib/route-paths";
++
++export interface UpdatesPage {
++  pluginId: string;
++  path: string | null;
++  loading: boolean;
++}
++
++function injectedUpdatesPage(): string | null {
++  if (typeof window === "undefined") return null;
++  const value = (window as unknown as { __BB_UPDATES_PAGE__?: unknown })
++    .__BB_UPDATES_PAGE__;
++  return typeof value === "string" ? value : null;
++}
++
++export function useUpdatesPage(): UpdatesPage | null {
++  const page = injectedUpdatesPage();
++  const panel = usePluginSlotKind("navPanels").find(
++    (candidate) => `${candidate.pluginId}/${candidate.path}` === page,
++  );
++  const pluginId = page?.split("/")[0] ?? "";
++  const settled = usePluginFrontendSettled(pluginId);
++  if (page === null) return null;
++  return {
++    pluginId,
++    path: panel === undefined ? null : getPluginPanelRoutePath(panel),
++    loading: panel === undefined && !settled,
++  };
++}
+diff --git a/apps/server/src/server.ts b/apps/server/src/server.ts
+index 88ed4be..28fe4a2 100644
+--- a/apps/server/src/server.ts
++++ b/apps/server/src/server.ts
+@@ -159,6 +159,7 @@ import {
+   applyIngressPrefixToShell,
+   resolveIngressPrefix,
+ } from "./ingress-path.js";
++import { renderUpdatesPageScript } from "./updates-page.js";
+ import {
+   callPluginHostRpc,
+   disposePluginHostWorkers,
+@@ -351,7 +352,7 @@ export function registerStaticAppRoutes(
+     const template = await readFile(shellPath, "utf8");
+     const rendered = template.replace(
+       "</head>",
+-      () => `${renderShellHead(context)}</head>`,
++      () => `${renderShellHead(context)}${renderUpdatesPageScript()}</head>`,
+     );
+     const html =
+       ingressPrefix === null
+diff --git a/apps/server/src/services/system/app-version.ts b/apps/server/src/services/system/app-version.ts
+index 01f7dec..de999a8 100644
+--- a/apps/server/src/services/system/app-version.ts
++++ b/apps/server/src/services/system/app-version.ts
+@@ -4,6 +4,7 @@ import { z } from "zod";
+ import { isNightlyAppVersion } from "@bb/config/app-update";
+ import type { SystemVersionResponse } from "@bb/server-contract";
+ import type { ServerLogger, ServerRuntimeConfig } from "../../types.js";
++import { resolveUpdatesPage } from "../../updates-page.js";
+ 
+ const NPM_REGISTRY_PACKAGE_URL = "https://registry.npmjs.org/bb-app";
+ const NPM_LATEST_TIMEOUT_MS = 5_000;
+@@ -173,7 +174,11 @@ export function createAppVersionService(
+         upgradeCommand: `npx bb-app@${distTag}`,
+       };
+ 
+-      if (config.isDevelopment || installKind === "source") {
++      if (
++        config.isDevelopment ||
++        installKind === "source" ||
++        resolveUpdatesPage() !== null
++      ) {
+         return baseResponse;
+       }
+ 
+diff --git a/apps/server/src/updates-page.test.ts b/apps/server/src/updates-page.test.ts
+new file mode 100644
+index 0000000..b4c4d52
+--- /dev/null
++++ b/apps/server/src/updates-page.test.ts
+@@ -0,0 +1,41 @@
++import { mkdtemp, writeFile } from "node:fs/promises";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { Hono } from "hono";
++import { afterEach, describe, expect, it, vi } from "vitest";
++import { registerStaticAppRoutes } from "./server.js";
++import { renderUpdatesPageScript, resolveUpdatesPage } from "./updates-page.js";
++
++afterEach(() => {
++  vi.unstubAllEnvs();
++});
++
++describe("updates page", () => {
++  it("accepts a plugin id and a panel path", () => {
++    expect(
++      resolveUpdatesPage({ BB_UPDATES_PAGE: "claudecode-updates/updates" }),
++    ).toBe("claudecode-updates/updates");
++  });
++
++  it.each([undefined, "", "updates", "/a/b", "a/b/c", "a/../b", 'a/"b', "a/<b"])(
++    "ignores %s",
++    (page) => {
++      const env = { BB_UPDATES_PAGE: page };
++      expect(resolveUpdatesPage(env)).toBeNull();
++      expect(renderUpdatesPageScript(env)).toBe("");
++    },
++  );
++
++  it("reaches the app shell only when set", async () => {
++    const dir = await mkdtemp(join(tmpdir(), "bb-updates-page-"));
++    await writeFile(join(dir, "index.html"), "<head></head>");
++    const app = new Hono();
++    registerStaticAppRoutes(app, dir, () => "<meta>");
++    expect(await (await app.request("/")).text()).toBe("<head><meta></head>");
++
++    vi.stubEnv("BB_UPDATES_PAGE", "claudecode-updates/updates");
++    expect(await (await app.request("/")).text()).toBe(
++      '<head><meta><script>window.__BB_UPDATES_PAGE__="claudecode-updates/updates"</script></head>',
++    );
++  });
++});
+diff --git a/apps/server/src/updates-page.ts b/apps/server/src/updates-page.ts
+new file mode 100644
+index 0000000..87c1907
+--- /dev/null
++++ b/apps/server/src/updates-page.ts
+@@ -0,0 +1,21 @@
++const UPDATES_PAGE_PATTERN = /^[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+$/u;
++
++/**
++ * `<pluginId>/<panelPath>` of the plugin page that updates this bb and its
++ * tools, from BB_UPDATES_PAGE. Null leaves updates to bb itself.
++ */
++export function resolveUpdatesPage(
++  env: NodeJS.ProcessEnv = process.env,
++): string | null {
++  const page = env.BB_UPDATES_PAGE;
++  return page !== undefined && UPDATES_PAGE_PATTERN.test(page) ? page : null;
++}
++
++export function renderUpdatesPageScript(
++  env: NodeJS.ProcessEnv = process.env,
++): string {
++  const page = resolveUpdatesPage(env);
++  return page === null
++    ? ""
++    : `<script>window.__BB_UPDATES_PAGE__=${JSON.stringify(page)}</script>`;
++}
+diff --git a/apps/server/test/system/app-version.test.ts b/apps/server/test/system/app-version.test.ts
+index 5aa7aea..ee4891e 100644
+--- a/apps/server/test/system/app-version.test.ts
++++ b/apps/server/test/system/app-version.test.ts
+@@ -82,6 +82,24 @@ describe("createAppVersionService", () => {
+     expect(calls).toEqual([]);
+   });
+ 
++  it("leaves the npm lookup to the updates page when one is configured", async () => {
++    vi.stubEnv("BB_UPDATES_PAGE", "claudecode-updates/updates");
++    const calls: FetchCall[] = [];
++    const service = createAppVersionService({
++      sourceCommit: null,
++      installKind: "npm",
++      config: { appVersion: "0.0.5", isDevelopment: false },
++      fetchImpl: createStubFetch([{ body: { version: "0.0.6" } }], calls),
++      logger: testLogger,
++    });
++    const response = await service
++      .getSystemVersion({ forceRefresh: true })
++      .finally(() => vi.unstubAllEnvs());
++    expect(response.latestVersion).toBeNull();
++    expect(response.updateAvailable).toBe(false);
++    expect(calls).toEqual([]);
++  });
++
+   it("reports updateAvailable=true when npm latest is greater", async () => {
+     const calls: FetchCall[] = [];
+     const service = createAppVersionService({

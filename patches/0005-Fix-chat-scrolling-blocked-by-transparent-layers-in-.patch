@@ -1,7 +1,8 @@
-From d24da1f3b26a90a05a3c04e02b3afd71edbd78ca Mon Sep 17 00:00:00 2001
-From: root <1877789+s1mptom@users.noreply.github.com>
+From 841a603ebaf6d71d8ea22707c4d2456f67fd1b50 Mon Sep 17 00:00:00 2001
+From: s1mptom <1877789+s1mptom@users.noreply.github.com>
 Date: Fri, 25 Dec 2026 20:00:01 +0000
-Subject: [PATCH] Fix chat scrolling blocked by transparent layers in Chromium
+Subject: [PATCH 5/6] Fix chat scrolling blocked by transparent layers in
+ Chromium
 
 The wrapper around the thread context card and the thread rail filled the
 whole timeline cell. pointer-events-none keeps it out of DOM hit testing, but
@@ -39,10 +40,10 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  11 files changed, 76 insertions(+), 44 deletions(-)
 
 diff --git a/apps/app/src/app.css b/apps/app/src/app.css
-index afbdfec..988bfa9 100644
+index b29f557..9eb69af 100644
 --- a/apps/app/src/app.css
 +++ b/apps/app/src/app.css
-@@ -279,20 +279,6 @@
+@@ -293,20 +293,6 @@
      container-name: follow-up-composer;
    }
  
@@ -86,10 +87,10 @@ index af8bf55..9742e5e 100644
          </div>
          {children}
 diff --git a/apps/app/src/components/plugin/PluginThreadContextCard.tsx b/apps/app/src/components/plugin/PluginThreadContextCard.tsx
-index 3ccd84e..e69ebe6 100644
+index 8922b1e..d52856a 100644
 --- a/apps/app/src/components/plugin/PluginThreadContextCard.tsx
 +++ b/apps/app/src/components/plugin/PluginThreadContextCard.tsx
-@@ -352,13 +352,17 @@ export function ThreadContextCard() {
+@@ -358,13 +358,17 @@ export function ThreadContextCard() {
    const setLayout = state?.setLayout;
  
    useLayoutEffect(() => {
@@ -220,10 +221,10 @@ index 84fab01..444ca37 100644
              </div>
              <ThreadPromptContextBanner
 diff --git a/apps/app/src/components/ui/bottom-anchored-scroll-body.test.tsx b/apps/app/src/components/ui/bottom-anchored-scroll-body.test.tsx
-index d29498e..bcba86c 100644
+index 5951b03..72b2017 100644
 --- a/apps/app/src/components/ui/bottom-anchored-scroll-body.test.tsx
 +++ b/apps/app/src/components/ui/bottom-anchored-scroll-body.test.tsx
-@@ -471,3 +471,25 @@ describe("BottomAnchoredScrollBody", () => {
+@@ -513,3 +513,25 @@ describe("BottomAnchoredScrollBody", () => {
      expect(topOf(key) + 40).toBe(bottomBefore);
    });
  });
@@ -288,10 +289,10 @@ index 50f9cb0..79d6266 100644
                (isMaximized || isTopRow) &&
                "top-[calc(var(--bb-window-frame-top)_+_1px)]",
 diff --git a/apps/app/src/views/thread-detail/ThreadScreen.tsx b/apps/app/src/views/thread-detail/ThreadScreen.tsx
-index 4633b6d..8cd0ab4 100644
+index 2b62c13..56f4c22 100644
 --- a/apps/app/src/views/thread-detail/ThreadScreen.tsx
 +++ b/apps/app/src/views/thread-detail/ThreadScreen.tsx
-@@ -770,7 +770,7 @@ export function ThreadScreen({
+@@ -765,7 +765,7 @@ export function ThreadScreen({
                scrollAnchorThreadId={thread.id}
                scrollContentCenteredMinWidthPx={transcriptCenteredMinWidth}
                shellClassName="!mx-0 !mt-0 md:!mx-0 md:!mt-0"
@@ -299,12 +300,12 @@ index 4633b6d..8cd0ab4 100644
 +              scrollAreaClassName="bg-background scroll-pt-4"
                contentClassName="gap-2 pt-4"
                footerClassName="chat-prompt-box"
-               footer={composerFooter}
+               footer={promptArea}
 diff --git a/docs/api_to_audit.md b/docs/api_to_audit.md
-index 04c661e..da3570e 100644
+index 5732ba6..bea2fc4 100644
 --- a/docs/api_to_audit.md
 +++ b/docs/api_to_audit.md
-@@ -4738,8 +4738,9 @@ itself, keeps the body mounted but `hidden` while folded so `:has` can still
+@@ -5277,8 +5277,9 @@ itself, keeps the body mounted but `hidden` while folded so `:has` can still
  hide an empty section, and renders an `experimental_InfoSection` inside it as
  its children only. `ThreadContextCard` sits in
  `ThreadScreen`'s scroll overlay, sibling to the scroll viewport, and measures
@@ -316,7 +317,7 @@ index 04c661e..da3570e 100644
  `threadContextCard.pinned` (a synced UI preference, default true) is on,
  `card` shows the card in the pane; the transcript stays centered in panes
  1384px and wider and slides toward the start below that
-@@ -4915,7 +4916,7 @@ Docs: `frontend-thread-header-row.md`.
+@@ -5454,7 +5455,7 @@ Docs: `frontend-thread-header-row.md`.
  Requires SDK 0.6.196.
  
  - **Surface:** `PluginAppSlots.experimental_threadRail(registration)` with `ExperimentalThreadRailRegistration` (`{ id, order?, component }`) and `ExperimentalThreadRailProps` (the header row's `{ threadId, projectId, environment }` plus `visible`); `PluginAppSlots.experimental_threadRailOutline(registration)` with `ExperimentalThreadRailOutlineRegistration` (`{ id, component }`) and `ExperimentalThreadRailOutlineProps` (an alias of the rail props). The pair mirrors `experimental_threadHeaderRow` (additive) and `experimental_threadHeaderTitle` (exclusive).
